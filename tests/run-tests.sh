@@ -255,4 +255,34 @@ PATH=$NS clipsrun "1"
 check "stenographr missing: one notice, no call, clips still made" '[[ $(grep -c "stenographr is not on PATH" "$W/out") == 1 && $(steno_calls) == 0 && $(ffn) == 3 ]] && ! grep -q "^Transcripts" "$W/out"'
 reset17; rm -rf "$R/videos"
 
+echo "T18 a photo dashbeam already uploaded is replaced by the phone's original, never kept twice"
+PH=$R/photos/2026/04; U=$R/.uploaded
+dbreset() { rm -rf "$CAMF"/* "$R/photos" "$R/.pulled" "$U"; mkdir -p "$PH"; }
+dbpull() { ( . "$PROJECT/lib/phone-lib"; pull_new --no-clips ) >"$W/out" 2>&1; }
+md5of() { md5sum < "$1" | cut -d' ' -f1; }
+dbreset
+mk "$CAMF/20260410_100000.jpg" 400; settime "2026-04-10 10:00:00" "$CAMF/20260410_100000.jpg"
+cp "$CAMF/20260410_100000.jpg" "$PH/"; echo "20260410_100000.jpg|$(md5of "$PH/20260410_100000.jpg")" > "$U"
+dbpull
+check "identical upload: one file, no -md5 copy" '[[ $(ls "$PH" | wc -l) == 1 ]] && grep -q "pulled" "$W/out" && ! grep -q replaced "$W/out"'
+check "identical upload keeps its .uploaded line" '[[ $(wc -l < "$U") == 1 ]]'
+dbreset
+mk "$CAMF/20260410_100000.jpg" 400; settime "2026-04-10 10:00:00" "$CAMF/20260410_100000.jpg"
+mk "$PH/20260410_100000.jpg" 380; echo "20260410_100000.jpg|$(md5of "$PH/20260410_100000.jpg")" > "$U"; echo "other.jpg|abc" >> "$U"
+dbpull
+check "stripped upload: replaced by the original" '[[ $(md5of "$PH/20260410_100000.jpg") == $(md5of "$CAMF/20260410_100000.jpg") ]]'
+check "stripped upload: no -md5 copy, no leftovers" '[[ $(ls -A "$PH" | wc -l) == 1 ]]'
+check "stripped upload: logged and counted" 'grep -q "replaced dashbeam upload with the original" "$W/phone.log" && grep -q "1 dashbeam uploads replaced" "$W/phone.log"'
+check "stripped upload: its .uploaded line is removed, others kept" '[[ $(cat "$U") == "other.jpg|abc" ]]'
+dbreset
+mk "$CAMF/20260410_100000.jpg" 400; settime "2026-04-10 10:00:00" "$CAMF/20260410_100000.jpg"
+mk "$PH/20260410_100000.jpg" 380; echo "20260410_100000.jpg|deadbeef" > "$U"
+orig=$(md5of "$PH/20260410_100000.jpg"); dbpull
+check "unrelated same-name file: kept untouched, original saved beside it" '[[ $(md5of "$PH/20260410_100000.jpg") == $orig && $(ls "$PH" | wc -l) == 2 ]]'
+dbreset
+mk "$CAMF/20260410_100000.jpg" 400; settime "2026-04-10 10:00:00" "$CAMF/20260410_100000.jpg"
+mk "$PH/20260410_100000.jpg" 380; orig=$(md5of "$PH/20260410_100000.jpg"); dbpull
+check "no .uploaded at all: both kept as before" '[[ $(md5of "$PH/20260410_100000.jpg") == $orig && $(ls "$PH" | wc -l) == 2 && ! -e $U ]]'
+dbreset
+
 echo; echo "$pass passed, $fail failed"; (( fail == 0 ))
