@@ -22,6 +22,23 @@ scrcpy runs as its own transient user unit, `phone-scrcpy`, so quitting the menu
 by itself when the phone is unplugged. Stop it by hand with `systemctl --user stop phone-scrcpy`.
 Logs: `~/.local/state/phone-pull.log`.
 
+## Photos and dashbeam
+
+Originals are filed by the phone's file date: `$ROOT/photos/YYYY/MM/` and `$ROOT/videos/YYYY/MM/` (default `ROOT=/data/phone`).
+The menu pulls with `--no-clips` (originals only); clips are made from the clips menu or by plain `phone-pull`.
+
+- `$ROOT/.pulled` is the ledger of `name|size` already copied and md5-verified. A file is recorded only after
+  the copy in its final place has the right md5. If the listing, the copy or the move fails, nothing is recorded,
+  the temp copy stays in `$ROOT/.tmp`, and the run reports it as failed (it never says "safe to unplug").
+- `$ROOT/.uploaded` is written by dashbeam: `name|md5` of each photo it uploaded from the laptop copy. The
+  photo picker may strip location, so when the phone's original of the same name arrives and differs, a copy
+  listed in `.uploaded` is replaced by the original (and its line removed). Any other same-name file with
+  different content is kept, and the original is saved beside it as `name-<md5>.ext`.
+- `phone-pull --trim [days]` (default 60) lists phone files older than that which are in `.pulled`, and deletes
+  them after you type `yes`. The ledger is not trusted alone: a file is only a candidate if a local file with
+  that name and size exists under `photos/` or `videos/` (any `YYYY/MM`). Candidates without one are kept and
+  counted as skipped.
+
 ## Clips
 
 A clip is an edit-ready, constant-frame-rate h264/AAC copy of a pulled video, at `$CLIPS/<date>/<name>.mp4` (default `CLIPS=/data/footage/clips`).
@@ -84,9 +101,9 @@ The `# menu:` line is the title. No registration needed.
 ## Install
 
 ```bash
-git clone/cd ~/projects/phone-dock
-mkdir -p ~/.config/phone && cp config.example ~/.config/phone/config   # then edit it
-for n in phone phone-pull phone-session; do ln -s "$PWD/bin/$n" ~/bin/$n; done
+git clone git@github-skillkraftz:skillkraftz/phone-dock.git ~/projects/phone-dock && cd ~/projects/phone-dock
+mkdir -p ~/.config/phone ~/bin && cp config.example ~/.config/phone/config   # then edit it
+for n in phone phone-pull phone-session; do ln -sf "$PWD/bin/$n" ~/bin/$n; done
 systemctl --user link "$PWD/systemd/phone-pull.service"
 sed "s/YOUR_USER/$USER/" udev/99-phone-pull.rules | sudo tee /etc/udev/rules.d/99-phone-pull.rules >/dev/null && sudo udevadm control --reload
 ```
