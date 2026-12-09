@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+# Fake dashbeam: `say TEXT` appends TEXT to $FAKE_DASH_LOG; `link PATH [--name N]` prints a markdown link
+# (fails like the real one if FAKE_DASH_NOLINK is set, i.e. the folder is not shared).
+case $1 in
+  say) shift; printf '%s\n' "$1" >> "${FAKE_DASH_LOG:-/dev/null}" ;;
+  link) shift; [[ -n ${FAKE_DASH_NOLINK:-} ]] && { echo "dashbeam: $1 is not in a folder dashbeam shares" >&2; exit 1; }
+        p=$1; shift; n=${p##*/}; [[ $1 == --name ]] && n=$2; echo "[$n](https://fake.example/file/$p)" ;;
+  *) exit 2 ;;
+esac

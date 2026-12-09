@@ -3,6 +3,7 @@
 HERE=$(dirname "$(readlink -f "$0")"); PROJECT=$(dirname "$HERE")
 W=$(mktemp -d); trap 'rm -rf "$W"' EXIT
 export FAKE_PHONE=$W/phone FAKE_ADB_LOG=$W/adb.log FAKE_SCRCPY_ARGS=$W/scrcpy.args
+export FAKE_DASH_LOG=$W/dash.log
 export FAKE_FF_LOG=$W/ff.log FAKE_ORDER_LOG=$W/order.log FAKE_STENO_LOG=$W/steno.log
 export PATH=$HERE/fakebin:$HERE/fakebin-ff:$PATH PHONE_CONFIG=$W/config
 printf 'ROOT=%s/data/phone\nCLIPS=%s/data/clips\nLOG=%s/phone.log\nSCRCPY_MONITOR_SERIAL=NOPE\nSCRCPY_FALLBACK_CONNECTOR=eDP-1\n' "$W" "$W" "$W" > "$W/config"
@@ -361,5 +362,44 @@ dbpull
 check "IMG_ / PXL_ / bare stamp: month from the name" '[[ -e $R/photos/2025/01/IMG_20250115_101010.jpg && -e $R/photos/2025/02/PXL_20250216_101010123.jpg && -e $R/photos/2025/03/20250317_101010.jpg ]]'
 check "bad date or no date: mtime month" '[[ -e $R/photos/2026/04/IMG_20251399_1.jpg && -e $R/photos/2026/04/plain.jpg ]]'
 dbreset
+
+echo "T29 call recordings: pulled, transcribed, announced in Talk; second plug-in quiet; failure retried; trim leaves them"
+CR=$FAKE_PHONE/Recordings/Call; CALLD=$R/calls
+rm -rf "$CAMF"/* "$R/.pulled" "$R/photos" "$R/videos" "$CALLD" "$CL"; mkdir -p "$CR"
+: > "$FAKE_DASH_LOG"; : > "$FAKE_STENO_LOG"; : > "$FAKE_ADB_LOG"
+mk "$CR/Call recording Jane Doe_261208_141530.m4a" 4000; mk "$CR/Call recording +15551234567_261130_093000.m4a" 3000
+settime "2020-01-01 10:00:00" "$CR/Call recording Jane Doe_261208_141530.m4a"      # ancient: trim would take it if it looked here
+settime "2020-01-01 10:00:00" "$CR/Call recording +15551234567_261130_093000.m4a"
+pullrun() { bash "$PROJECT/bin/phone-pull" --no-clips >"$W/out" 2>&1; echo $? >"$W/rc"; }
+pullrun
+J=$CALLD/2026/12/"Call recording Jane Doe_261208_141530.m4a"; N=$CALLD/2026/11/"Call recording +15551234567_261130_093000.m4a"
+check "pulled into YYYY/MM from the name's date, phone name kept, bytes equal" 'cmp -s "$J" "$CR/Call recording Jane Doe_261208_141530.m4a" && cmp -s "$N" "$CR/Call recording +15551234567_261130_093000.m4a"'
+check "recorded in .pulled with md5" 'grep -qE "^Call recording Jane Doe_261208_141530.m4a\|4000\|[0-9a-f]{32}$" "$R/.pulled"'
+check "transcripts beside the audio" '[[ -e ${J%.m4a}.txt && -e ${N%.m4a}.txt ]]'
+check "stenographr: one call per month folder" '[[ $(grep -c . "$FAKE_STENO_LOG") == 2 ]] && grep -q -- "--out $CALLD/2026/12\$" "$FAKE_STENO_LOG"'
+check "one Talk line per call with who, date time, minutes, link" '[[ $(grep -c . "$FAKE_DASH_LOG") == 2 ]] && grep -qF "📞 Call recorded: Jane Doe 2026-12-08 14:15 (3 min). Transcript: [transcript](https://fake.example/file/$CALLD/2026/12/Call recording Jane Doe_261208_141530.txt)" "$FAKE_DASH_LOG" && grep -qF "Call recorded: +15551234567 2026-11-30 09:30 (3 min)" "$FAKE_DASH_LOG"'
+check "pull succeeded" '[[ $(cat $W/rc) == 0 ]] && grep -q "2 calls" "$W/out"'
+check "phone copies still there" '[[ -e "$CR/Call recording Jane Doe_261208_141530.m4a" ]]'
+
+: > "$FAKE_DASH_LOG"; : > "$FAKE_STENO_LOG"; : > "$FAKE_ADB_LOG"
+pullrun
+check "second plug-in: nothing pulled, nothing transcribed, no Talk" '! grep -q "^pull" "$FAKE_ADB_LOG" && [[ ! -s $FAKE_STENO_LOG && ! -s $FAKE_DASH_LOG && $(cat $W/rc) == 0 ]]'
+
+mk "$CR/Call recording Bob_261209_080000.m4a" 2000
+B=$CALLD/2026/12/"Call recording Bob_261209_080000.m4a"
+FAKE_STENO_FAIL=Bob pullrun
+check "transcript failure: audio pulled, ERROR on screen and in log, no Talk line, pull still ok" '[[ -e $B && ! -e ${B%.m4a}.txt && $(cat $W/rc) == 0 ]] && grep -q "ERROR: transcript failed for call Call recording Bob" "$W/out" && grep -q "ERROR: transcript failed for call Call recording Bob" "$W/phone.log" && [[ ! -s $FAKE_DASH_LOG ]]'
+: > "$FAKE_STENO_LOG"; : > "$FAKE_ADB_LOG"
+pullrun
+check "retried next plug-in: only the failed one, no re-pull, one Talk line" '[[ -e ${B%.m4a}.txt && $(grep -c . "$FAKE_STENO_LOG") == 1 && $(grep -c Bob "$FAKE_STENO_LOG") == 1 ]] && ! grep -q "^pull" "$FAKE_ADB_LOG" && [[ $(grep -c . "$FAKE_DASH_LOG") == 1 ]] && grep -q "Call recorded: Bob 2026-12-09 08:00" "$FAKE_DASH_LOG"'
+
+: > "$FAKE_DASH_LOG"; mk "$CR/Call recording Zed_261209_090000.m4a" 1500
+FAKE_DASH_NOLINK=1 pullrun
+check "folder not shared by dashbeam: Talk line falls back to the path" 'grep -q "Call recorded: Zed .*Transcript: $CALLD/2026/12/Call recording Zed_261209_090000.txt" "$FAKE_DASH_LOG"'
+
+: > "$FAKE_ADB_LOG"; mk "$CAMF/IMG_20200101_000000.jpg" 300; settime "2020-01-01 10:00:00" "$CAMF/IMG_20200101_000000.jpg"; pullrun
+: > "$FAKE_ADB_LOG"; before=$(find "$CR" -type f | wc -l)
+( . "$PROJECT/lib/phone-lib"; trim 30 ) <<<"yes" >"$W/out" 2>&1
+check "trim deletes the old camera photo but leaves every call recording" '[[ ! -e $CAMF/IMG_20200101_000000.jpg && $(find "$CR" -type f | wc -l) == $before && $before == 4 ]] && ! grep -q "Recordings" "$FAKE_ADB_LOG"'
 
 echo; echo "$pass passed, $fail failed"; (( fail == 0 ))
