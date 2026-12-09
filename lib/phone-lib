@@ -44,7 +44,34 @@ list_phone() (
     | tr -d '\r' | sed "s#\t$CAM/#\t#" | sort -t$'\t' -k3
 )
 
-is_pulled() { grep -Fxq -- "$1|$2" "$PULLED"; }   # name|size
+# is_pulled NAME SIZE [PHONE_MD5]: .pulled lines are name|size|md5 (old ones: name|size). With an md5, a name|size
+# hit whose recorded md5s all differ is a recycled name (new content), not a pulled file. Old two-field lines
+# have no md5 to compare, so they count as pulled as before.
+is_pulled() {
+  local k="$1|$2" l
+  while IFS= read -r l; do
+    [[ $l == "$k" ]] && return 0                         # old two-field line
+    [[ $l == "$k|"* ]] || continue
+    [[ -z ${3:-} || ${l#"$k|"} == "$3" ]] && return 0
+  done < <(grep -F -- "$k" "$PULLED")
+  return 1
+}
+# has_md5_record NAME SIZE: .pulled has a name|size|md5 line (so a phone md5 is worth fetching)
+has_md5_record() { grep -Fq -- "$1|$2|" "$PULLED"; }
+
+# shot_ym NAME MTIME -> YYYY/MM. A camera name with a date (IMG_/VID_/PXL_YYYYMMDD…, YYYYMMDD_HHMMSS) wins over
+# mtime so the folder matches dashbeam's; anything else falls back to mtime.
+shot_ym() {
+  local b=$1 d
+  if [[ $b =~ ^((IMG|VID|PXL)_)?([0-9]{4})([0-9]{2})([0-9]{2})(_|-|\.|$) ]]; then
+    d="${BASH_REMATCH[3]}-${BASH_REMATCH[4]}-${BASH_REMATCH[5]}"
+    [[ $(date -d "$d" +%F 2>/dev/null) == "$d" ]] && { echo "${d%-*}" | tr - /; return; }
+  fi
+  date -d "@$2" +%Y/%m
+}
+
+# clip_fresh OUT SRC: the clip exists and is not older than its source (the phone may have edited the video)
+clip_fresh() { [[ -e $1 && ! $2 -nt $1 ]]; }
 
 # Snap a nominal rate like 60000/1001 (or 59.9/1) to the nearest standard rate, as an exact fraction.
 snap_fps() {
@@ -80,7 +107,8 @@ transcript_path() { local p; p=$(clip_path "$1" "$2"); printf '%s.txt\n' "${p%.m
 make_clip() {
   local src=$1 mtime=$2 out part fps r a
   out=$(clip_path "$src" "$mtime"); mkdir -p "$(dirname "$out")"; part=$out.part
-  [[ -e $out ]] && { log "clip exists, skipping: $out"; return 0; }
+  clip_fresh "$out" "$src" && { log "clip exists, skipping: $out"; return 0; }
+  [[ -e $out ]] && log "clip older than its source, rebuilding: $out"
 
   # Nominal rate (r_frame_rate), not avg_frame_rate: dropped frames pull the average down (e.g. 58.9).
   fps=$(ffprobe -v error -select_streams v:0 -show_entries stream=r_frame_rate -of csv=p=0 "$src")
@@ -119,10 +147,23 @@ pull_new() (   # subshell on purpose: the lock on fd 9 is released when this ret
     say "=== Couldn't read the phone, nothing pulled ==="; return 1; }
   log "phone has $(wc -l <<<"$listing") files in camera folder"
 
+  # Recycled names: for recent already-pulled files with a recorded md5, ask the phone for its md5 in one call and
+  # compare. Old files are skipped (a full read of the whole camera roll each plug-in is too slow); on adb failure
+  # nothing is fetched and the name|size match stands.
+  local -A pmd5=(); local -a chk=(); local h n args=""
+  while IFS=$'\t' read -r size mtime name; do
+    [[ -n $name ]] && (( mtime >= cutoff )) && has_md5_record "$name" "$size" && chk+=("$name")
+  done <<<"$listing"
+  if (( ${#chk[@]} )); then
+    for n in "${chk[@]}"; do args+=" $(shq "$n")"; done
+    while read -r h n; do [[ -n $n ]] && pmd5[${n# }]=$h; done \
+      < <(adb -d shell "cd $CAM && md5sum --$args" 2>/dev/null | tr -d '\r')
+  fi
+
   local -a todo=()                              # new files only
   while IFS=$'\t' read -r size mtime name; do
     [[ -n $name ]] || continue
-    if is_pulled "$name" "$size"; then (( mtime < cutoff )) && old=$((old+1)); else todo+=("$size"$'\t'"$mtime"$'\t'"$name"); fi
+    if is_pulled "$name" "$size" "${pmd5[$name]:-}"; then (( mtime < cutoff )) && old=$((old+1)); else todo+=("$size"$'\t'"$mtime"$'\t'"$name"); fi
   done <<<"$listing"
 
   if (( ${#todo[@]} )); then say "=== PULLING ${#todo[@]} NEW FILES — DO NOT UNPLUG THE PHONE ==="
@@ -131,7 +172,7 @@ pull_new() (   # subshell on purpose: the lock on fd 9 is released when this ret
   for entry in "${todo[@]}"; do
     IFS=$'\t' read -r size mtime name <<<"$entry"; i=$((i+1))
     case ${name,,} in *.mp4|*.mov|*.mkv|*.3gp) kind=videos ;; *) kind=photos ;; esac
-    ym=$(date -d "@$mtime" +%Y/%m); dest=$ROOT/$kind/$ym; tmp=$TMP/$name
+    ym=$(shot_ym "$name" "$mtime"); dest=$ROOT/$kind/$ym; tmp=$TMP/$name
     mkdir -p "$dest" || { log "cannot create $dest: $name not pulled"; failed=$((failed+1)); continue; }
 
     printf '[%d/%d] %s (%s)\n' "$i" "${#todo[@]}" "$name" "$(human "$size")"
@@ -154,7 +195,8 @@ pull_new() (   # subshell on purpose: the lock on fd 9 is released when this ret
     fi
     if (( replace )); then
       cp "$tmp" "$dest/.$name.part" && mv -f "$dest/.$name.part" "$dest/$name" || { log "replace failed: $name"; rm -f "$dest/.$name.part"; failed=$((failed+1)); continue; }
-      grep -vxF "$name|$have" "$up" > "$up.new"; mv -f "$up.new" "$up"; rm -f "$tmp"
+      # dashbeam appends to .uploaded: rewrite via temp file + mv under the same lock (dashbeam should take it too)
+      ( flock 7; grep -vxF "$name|$have" "$up" > "$up.new"; mv -f "$up.new" "$up" ) 7>"$up.lock"; rm -f "$tmp"
       replaced=$((replaced+1)); log "replaced dashbeam upload with the original: $kind/$ym/$name"
     else
       [[ -e $dest/$dest_name ]] || mv -n "$tmp" "$dest/$dest_name" 2>/dev/null
@@ -165,7 +207,7 @@ pull_new() (   # subshell on purpose: the lock on fd 9 is released when this ret
         log "MOVE FAILED $name -> $dest/$dest_name (not writable?), left in $tmp"; failed=$((failed+1)); continue
       fi
     fi
-    echo "$name|$size" >> "$PULLED"
+    echo "$name|$size|$got" >> "$PULLED"
     log "pulled $kind/$ym/$dest_name ($(human "$size")) md5 ok"
 
     if [[ $kind == videos ]]; then
