@@ -9,6 +9,7 @@ Bash (plus small python helpers) that drives an Android phone over adb: on plug-
 | `bin/phone-pull` | CLI: pull new files (`--no-clips`, `--redo-clips`, `--trim [days]`) |
 | `bin/phone-session` | Started by systemd on plug-in: scrcpy + menu window |
 | `bin/phone` | The menu; pulls first, then lists `actions/*` |
+| `bin/phone-calls` | Background job (unit `phone-calls`) after a pull: call mp3s, transcripts, Talk |
 | `lib/phone-lib` | All shared logic and defaults (pull, clips, trim, audio sync, scrcpy). Sourced, never run |
 | `lib/xplace` | X11 window helper |
 | `actions/NN-name` | One executable per menu entry; `# menu:` line is the title |
@@ -16,7 +17,7 @@ Bash (plus small python helpers) that drives an Android phone over adb: on plug-
 | `systemd/`, `udev/` | Session unit and the udev rule that starts it |
 
 ## Tests
-`bash tests/run-tests.sh` (offline, takes seconds, ~139 checks). Add a section per behaviour; new checks must
+`bash tests/run-tests.sh` (offline, takes seconds, ~163 checks). Add a section per behaviour; new checks must
 fail on the code they guard (run them against the previous commit in a `git worktree`).
 Set fake mtimes through epoch (`settime`), not `touch -d "local time"`: uutils touch reads that as UTC.
 

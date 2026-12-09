@@ -4,6 +4,7 @@ HERE=$(dirname "$(readlink -f "$0")"); PROJECT=$(dirname "$HERE")
 W=$(mktemp -d); trap 'rm -rf "$W"' EXIT
 export FAKE_PHONE=$W/phone FAKE_ADB_LOG=$W/adb.log FAKE_SCRCPY_ARGS=$W/scrcpy.args
 export FAKE_DASH_LOG=$W/dash.log
+export FAKE_UNIT_LOG=$W/unit.log FAKE_UNIT_OUT=$W/out
 export FAKE_FF_LOG=$W/ff.log FAKE_ORDER_LOG=$W/order.log FAKE_STENO_LOG=$W/steno.log
 export PATH=$HERE/fakebin:$HERE/fakebin-ff:$PATH PHONE_CONFIG=$W/config
 printf 'ROOT=%s/data/phone\nCLIPS=%s/data/clips\nLOG=%s/phone.log\nSCRCPY_MONITOR_SERIAL=NOPE\nSCRCPY_FALLBACK_CONNECTOR=eDP-1\n' "$W" "$W" "$W" > "$W/config"
@@ -259,7 +260,7 @@ reset17; rm -rf "$R/videos"
 echo "T18 a photo dashbeam already uploaded is replaced by the phone's original, never kept twice"
 PH=$R/photos/2026/04; U=$R/.uploaded
 dbreset() { rm -rf "$CAMF"/* "$R/photos" "$R/.pulled" "$U"; mkdir -p "$PH"; }
-dbpull() { ( . "$PROJECT/lib/phone-lib"; pull_new --no-clips ) >"$W/out" 2>&1; }
+dbpull() { : > "$W/out"; ( . "$PROJECT/lib/phone-lib"; pull_new --no-clips ) >>"$W/out" 2>&1; }   # >>: the call job appends to the same file
 md5of() { md5sum < "$1" | cut -d' ' -f1; }
 dbreset
 mk "$CAMF/20260410_100000.jpg" 400; settime "2026-04-10 10:00:00" "$CAMF/20260410_100000.jpg"
@@ -302,7 +303,7 @@ chmod 755 "$PH"
 check "unwritable destination: not in .pulled" '[[ ! -s $R/.pulled ]]'
 check "unwritable destination: temp copy kept, counted failed, shown" '[[ -e $R/.tmp/20260410_100000.jpg ]] && grep -q "rc=1" "$W/out" && grep -q "1 FAILED" "$W/out" && grep -q "MOVE FAILED" "$W/phone.log"'
 dbpull
-check "retry once writable: pulled and recorded" '[[ -e $PH/20260410_100000.jpg ]] && grep -qE "^20260410_100000.jpg\|400\|[0-9a-f]{32}$" "$R/.pulled"'
+check "retry once writable: pulled and recorded" '[[ -e $PH/20260410_100000.jpg ]] && grep -qE "^20260410_100000.jpg\|400\|[0-9a-f]{32}\|[0-9]+$" "$R/.pulled"'
 dbreset
 
 echo "T21 trim deletes only what has a local copy of that name and size"
@@ -325,8 +326,8 @@ echo "T25 a recycled name with the same size is pulled again; old two-field line
 dbreset
 mk "$CAMF/x.jpg" 400; dbpull
 m1=$(md5of "$CAMF/x.jpg"); ym=$(date +%Y/%m)
-check "new entry is name|size|md5" 'grep -qx "x.jpg|400|$m1" "$R/.pulled"'
-mk "$CAMF/x.jpg" 400; m2=$(md5of "$CAMF/x.jpg"); dbpull
+check "new entry is name|size|md5|mtime" 'grep -qE "^x.jpg\|400\|$m1\|[0-9]+$" "$R/.pulled"'
+mk "$CAMF/x.jpg" 400; touch -d "@$(( $(date +%s) + 100 ))" "$CAMF/x.jpg"; m2=$(md5of "$CAMF/x.jpg"); dbpull
 check "same name+size, other content: pulled beside the first" '[[ $(md5of "$R/photos/$ym/x.jpg") == $m1 && $(md5of "$R/photos/$ym/x-${m2:0:8}.jpg") == $m2 ]]'
 dbpull
 check "third pull: nothing new" 'grep -qi "nothing new" "$W/out" && [[ $(find "$R/photos" -type f | wc -l) == 2 ]]'
@@ -370,11 +371,11 @@ rm -rf "$CAMF"/* "$R/.pulled" "$R/photos" "$R/videos" "$CALLD" "$CL"; mkdir -p "
 mk "$CR/Call recording Jane Doe_261208_141530.m4a" 4000; mk "$CR/Call recording +15551234567_261130_093000.m4a" 3000
 settime "2020-01-01 10:00:00" "$CR/Call recording Jane Doe_261208_141530.m4a"      # ancient: trim would take it if it looked here
 settime "2020-01-01 10:00:00" "$CR/Call recording +15551234567_261130_093000.m4a"
-pullrun() { bash "$PROJECT/bin/phone-pull" --no-clips >"$W/out" 2>&1; echo $? >"$W/rc"; }
+pullrun() { : > "$W/out"; bash "$PROJECT/bin/phone-pull" --no-clips >>"$W/out" 2>&1; echo $? >"$W/rc"; }
 pullrun
 J=$CALLD/2026/12/"Call recording Jane Doe_261208_141530.m4a"; N=$CALLD/2026/11/"Call recording +15551234567_261130_093000.m4a"
 check "pulled into YYYY/MM from the name's date, phone name kept, bytes equal" 'cmp -s "$J" "$CR/Call recording Jane Doe_261208_141530.m4a" && cmp -s "$N" "$CR/Call recording +15551234567_261130_093000.m4a"'
-check "recorded in .pulled with md5" 'grep -qE "^Call recording Jane Doe_261208_141530.m4a\|4000\|[0-9a-f]{32}$" "$R/.pulled"'
+check "recorded in .pulled with md5" 'grep -qE "^Call recording Jane Doe_261208_141530.m4a\|4000\|[0-9a-f]{32}\|[0-9]+$" "$R/.pulled"'
 check "transcripts beside the audio" '[[ -e ${J}.txt && -e ${N}.txt ]]'
 check "stenographr: one call per month folder" '[[ $(grep -c . "$FAKE_STENO_LOG") == 2 ]] && grep -q -- "--out $CALLD/2026/12\$" "$FAKE_STENO_LOG"'
 check "one Talk line per call with who, date time, minutes, link" '[[ $(grep -c . "$FAKE_DASH_LOG") == 2 ]] && grep -qF "📞 Call recorded: Jane Doe 2026-12-08 14:15 (3 min). Audio: [audio](https://fake.example/file/$CALLD/2026/12/Call recording Jane Doe_261208_141530.mp3). Transcript: [transcript](https://fake.example/file/$CALLD/2026/12/Call recording Jane Doe_261208_141530.m4a.txt)" "$FAKE_DASH_LOG" && grep -qF "Call recorded: +15551234567 2026-11-30 09:30 (3 min)" "$FAKE_DASH_LOG"'
@@ -391,10 +392,10 @@ check "second plug-in: nothing pulled, nothing transcribed, no Talk" '! grep -q 
 mk "$CR/Call recording Bob_261209_080000.m4a" 2000
 B=$CALLD/2026/12/"Call recording Bob_261209_080000.m4a"
 FAKE_STENO_FAIL=Bob pullrun
-check "transcript failure: audio pulled, ERROR on screen and in log, no Talk line, pull still ok" '[[ -e $B && ! -e ${B}.txt && $(cat $W/rc) == 0 ]] && grep -q "ERROR: transcript failed for call Call recording Bob" "$W/out" && grep -q "ERROR: transcript failed for call Call recording Bob" "$W/phone.log" && [[ ! -s $FAKE_DASH_LOG ]]'
+check "transcript failure: audio pulled, ERROR on screen and in log, no Talk line, pull still ok" '[[ -e $B && ! -e ${B}.txt && $(cat $W/rc) == 0 ]] && grep -q "ERROR: transcript failed for call Call recording Bob" "$W/out" && grep -q "ERROR: transcript failed for call Call recording Bob" "$W/phone.log" && ! grep -q "Call recorded" "$FAKE_DASH_LOG"'
 : > "$FAKE_STENO_LOG"; : > "$FAKE_ADB_LOG"
 pullrun
-check "retried next plug-in: only the failed one, no re-pull, one Talk line" '[[ -e ${B}.txt && $(grep -c . "$FAKE_STENO_LOG") == 1 && $(grep -c Bob "$FAKE_STENO_LOG") == 1 ]] && ! grep -q "^pull" "$FAKE_ADB_LOG" && [[ $(grep -c . "$FAKE_DASH_LOG") == 1 ]] && grep -q "Call recorded: Bob 2026-12-09 08:00" "$FAKE_DASH_LOG"'
+check "retried next plug-in: only the failed one, no re-pull, one Talk line" '[[ -e ${B}.txt && $(grep -c . "$FAKE_STENO_LOG") == 1 && $(grep -c Bob "$FAKE_STENO_LOG") == 1 ]] && ! grep -q "^pull" "$FAKE_ADB_LOG" && [[ $(grep -c "Call recorded" "$FAKE_DASH_LOG") == 1 ]] && grep -q "Call recorded: Bob 2026-12-09 08:00" "$FAKE_DASH_LOG"'
 
 : > "$FAKE_DASH_LOG"; mk "$CR/Call recording Zed_261209_090000.m4a" 1500
 FAKE_DASH_NOLINK=1 pullrun
@@ -427,7 +428,7 @@ check "log lists every file seen with the reason for each skip" 'grep -q "call f
 check "other Recordings folders are reported, not pulled" 'grep -q "call folder /sdcard/Recordings/Voice Recorder: 1 file(s), NOT a call folder" "$W/phone.log" && [[ ! -e $CALLD/2026/12/memo.m4a ]] && ! grep -q "memo" "$FAKE_STENO_LOG"'
 : > "$FAKE_DASH_LOG"; : > "$FAKE_STENO_LOG"
 pullrun
-check "next plug-in: no second Talk line, nothing transcribed; already-pulled is logged" '[[ ! -s $FAKE_DASH_LOG && ! -s $FAKE_STENO_LOG ]] && grep -q "Call Voice Mail_261209_083529.m4a (4100 B): skipped, already pulled" "$W/phone.log"'
+check "next plug-in: no second Talk line, nothing transcribed; already-pulled is logged" '[[ ! -s $FAKE_DASH_LOG && ! -s $FAKE_STENO_LOG ]] && grep -q "call files already pulled: 1" "$W/phone.log" && ! grep -q "skipped, already pulled" "$W/phone.log"'
 # the recording that was still being written is complete on the next plug-in
 mk "$CR/Call Voice Mail_261209_083600.m4a" 9000; rm -f "$CR/.pending-1-Call Voice Mail_261209_083600.m4a"
 pullrun
@@ -436,5 +437,92 @@ check "the second recording is pulled once complete, transcribed, one new Talk l
 rm -f "$CALLD/.talked"; : > "$FAKE_DASH_LOG"; : > "$FAKE_STENO_LOG"
 pullrun; pullrun
 check "existing transcripts, no ledger: each call announced exactly once, stenographr not called" '[[ $(grep -c . "$FAKE_DASH_LOG") == 2 && ! -s $FAKE_STENO_LOG ]]'
+
+echo "T31 call mp3s and transcripts run in a background unit: the pull returns first, the lock is free, failures are counted and said in Talk"
+rm -rf "$CAMF"/* "$R/.pulled" "$CALLD" "$CR"; mkdir -p "$CR"
+: > "$FAKE_DASH_LOG"; : > "$FAKE_STENO_LOG"; : > "$FAKE_UNIT_LOG"; : > "$FAKE_ADB_LOG"; : > "$FAKE_FF_LOG"; : > "$W/phone.log"
+mk "$CR/Call recording Slow_261209_110000.m4a" 1200
+t0=$(date +%s.%N)
+( export FAKE_SYSTEMD_RUN_BG=1 FAKE_STENO_SLEEP=2; flock -n "$LOCK" true && echo LOCK-FREE-BEFORE; bash "$PROJECT/bin/phone-pull" --no-clips; echo "rc=$?"; flock -n "$LOCK" true && echo LOCK-FREE ) >"$W/out" 2>&1
+t1=$(date +%s.%N)
+check "pull returned before the job finished (did not wait for the 2 s transcript)" '(( $(echo "$t1 - $t0 < 1.5" | bc -l) )) && grep -q "rc=0" "$W/out" && grep -q "safe to unplug" "$W/out" && ! grep -q unit-end "$FAKE_UNIT_LOG"'
+check "job is a phone-calls unit, started with PATH" 'grep -q "systemd-run phone-calls" "$FAKE_UNIT_LOG"'
+check "pull lock is free while the job still runs" 'grep -q "^LOCK-FREE$" "$W/out"'
+for i in $(seq 100); do grep -q unit-end "$FAKE_UNIT_LOG" && break; sleep 0.2; done
+SL=$CALLD/2026/12/"Call recording Slow_261209_110000.m4a"
+check "job finished the mp3 and the transcript and said it in Talk" '[[ -e ${SL%.m4a}.mp3 && -e $SL.txt ]] && grep -q "Call recorded: Slow" "$FAKE_DASH_LOG" && grep -qE "calls: 1 mp3 made, 0 failed; 1 transcript.* made, 0 failed" "$W/phone.log"'
+check "no failure line in Talk when nothing failed" '! grep -q "⚠" "$FAKE_DASH_LOG"'
+: > "$FAKE_DASH_LOG"; : > "$W/phone.log"; : > "$FAKE_UNIT_LOG"
+mk "$CR/Call recording Bad_261209_120000.m4a" 1300
+FAKE_STENO_FAIL=Bad FAKE_FF_FAIL=Bad pullrun
+check "failures: one summary line with the count, one Talk warning, pull ok" '[[ $(cat $W/rc) == 0 ]] && grep -c "^.* calls: " "$W/phone.log" | grep -qx 1 && grep -qE "calls: 0 mp3 made, 1 failed; 0 transcript.* made, 1 failed" "$W/phone.log" && [[ $(grep -c "⚠" "$FAKE_DASH_LOG") == 1 ]] && grep -q "2 call" "$FAKE_DASH_LOG"'
+
+echo "T32 md5: the phone is asked only when size or mtime differs; names are batched; failures are shown; the pulled size is recorded"
+D0="$(date -d "5 days ago" +%F) 10:00:00"; D1="$(date -d "4 days ago" +%F) 10:00:00"; D2="$(date -d "3 days ago" +%F) 10:00:00"; D3="$(date -d "2 days ago" +%F) 10:00:00"   # recent: the old code asked the phone about these
+dbreset; : > "$W/phone.log"
+for n in a b c; do mk "$CAMF/$n.jpg" 300; settime "$D0" "$CAMF/$n.jpg"; done
+dbpull
+check "ledger line is name|size|md5|mtime" 'grep -qE "^a.jpg\|300\|[0-9a-f]{32}\|$(date -d "$D0" +%s)$" "$R/.pulled"'
+: > "$FAKE_ADB_LOG"; dbpull
+check "unchanged size and mtime: no md5 asked of the phone" '! grep -q "md5sum --" "$FAKE_ADB_LOG" && grep -qi "nothing new" "$W/out"'
+settime "$D1" "$CAMF/a.jpg"; : > "$FAKE_ADB_LOG"; dbpull
+check "mtime differs, same bytes: md5 asked once, nothing pulled" '[[ $(grep -c "md5sum --" "$FAKE_ADB_LOG") == 1 ]] && grep -qi "nothing new" "$W/out"'
+: > "$FAKE_ADB_LOG"; dbpull
+check "the new mtime was recorded: not asked again" '! grep -q "md5sum --" "$FAKE_ADB_LOG"'
+mk "$CAMF/b.jpg" 300; settime "$D2" "$CAMF/b.jpg"; mb=$(md5of "$CAMF/b.jpg"); dbpull
+check "mtime and content differ, same size: pulled beside the first" '[[ $(find "$R/photos" -name "b-${mb:0:8}.jpg" | wc -l) == 1 ]]'
+settime "$D3" "$CAMF/c.jpg"; : > "$W/phone.log"; : > "$FAKE_ADB_LOG"
+FAKE_ADB_MD5_FAIL=1 dbpull
+check "md5 fetch failure is reported, not hidden; the file is not pulled twice" 'grep -qi "WARNING.*md5" "$W/phone.log" && grep -qi "nothing new" "$W/out"'
+dbreset; : > "$W/phone.log"
+for i in $(seq 30); do mk "$CAMF/photo number $i.jpg" 100; settime "$D0" "$CAMF/photo number $i.jpg"; done
+dbpull
+for i in $(seq 30); do settime "$D1" "$CAMF/photo number $i.jpg"; done
+: > "$FAKE_ADB_LOG"; ( export MD5_BATCH_BYTES=150; dbpull )
+check "30 names with a 150-byte limit: several md5 calls, each short, nothing re-pulled" '[[ $(grep -c "md5sum --" "$FAKE_ADB_LOG") -ge 5 ]] && ! grep "md5sum --" "$FAKE_ADB_LOG" | awk "length > 400 { bad=1 } END { exit !bad }" && grep -qi "nothing new" "$W/out"'
+dbreset
+mk "$CAMF/grow.jpg" 400; settime "$D0" "$CAMF/grow.jpg"
+( export FAKE_ADB_GROW=grow.jpg; dbpull )
+check "file grew after it was listed: the pulled size is recorded, not the listed one" 'grep -qE "^grow.jpg\|$(stat -c %s "$CAMF/grow.jpg")\|" "$R/.pulled" && ! grep -q "^grow.jpg|400|" "$R/.pulled"'
+dbreset
+
+echo "T33 calls: Talk with TRANSCRIBE=0, every call extension gets an mp3, a kept mp3 is no new call, old transcripts are not announced, transcripts stop after 3 tries"
+rm -rf "$CAMF"/* "$R/.pulled" "$CALLD" "$CR"; mkdir -p "$CR" "$CALLD/2026/12"
+: > "$FAKE_DASH_LOG"; : > "$FAKE_STENO_LOG"; : > "$FAKE_FF_LOG"; : > "$W/phone.log"
+E=$CALLD/2026/12
+echo x > "$E/Call Fresh_261209_090000.m4a"; echo t > "$E/Call Fresh_261209_090000.m4a.txt"
+cp "$W/config" "$W/config.save"; echo "TRANSCRIBE=0" >> "$W/config"
+pullrun
+check "TRANSCRIBE=0: Talk line for an existing transcript, stenographr not called" '[[ $(grep -c "Call recorded: Call Fresh" "$FAKE_DASH_LOG") == 1 && ! -s $FAKE_STENO_LOG ]]'
+mv "$W/config.save" "$W/config"
+echo x > "$E/Call Amr_261209_091000.amr"; echo x > "$E/Call Opus_261209_092000.opus"; echo x > "$E/Call Wav_261209_093000.WAV"
+: > "$FAKE_STENO_LOG"; : > "$FAKE_DASH_LOG"; : > "$FAKE_FF_LOG"; pullrun
+check "mp3 made for .amr, .opus and .WAV calls too" '[[ -e $E/"Call Amr_261209_091000.mp3" && -e $E/"Call Opus_261209_092000.mp3" && -e $E/"Call Wav_261209_093000.mp3" ]]'
+check "those mp3 copies are not calls of their own" '! grep -q "\.mp3" "$FAKE_STENO_LOG" && [[ $(grep -c "Call recorded" "$FAKE_DASH_LOG") == 3 ]]'
+rm -f "$E/Call Amr_261209_091000.amr"          # the original is deleted to save space, the mp3 stays
+rm -f "$E/Call Amr_261209_091000.amr.txt"; : > "$FAKE_STENO_LOG"; : > "$FAKE_DASH_LOG"; pullrun
+check "a kept mp3 without its original is not transcribed or announced" '[[ ! -s $FAKE_STENO_LOG && ! -s $FAKE_DASH_LOG ]] && ! grep -q "Amr" "$FAKE_STENO_LOG"'
+# first run after an upgrade: hundreds of old transcripts, no .talked
+rm -rf "$CALLD"; mkdir -p "$E"
+for i in 1 2 3; do echo x > "$E/Call Old${i}_26120${i}.m4a"; echo t > "$E/Call Old${i}_26120${i}.m4a.txt"; settime "2026-11-01 10:00:00" "$E/Call Old${i}_26120${i}.m4a.txt"; done
+echo x > "$E/Call New_261209_150000.m4a"; echo t > "$E/Call New_261209_150000.m4a.txt"
+: > "$FAKE_DASH_LOG"; pullrun; pullrun
+check "old transcripts are not announced, the fresh one is, once" '[[ $(grep -c . "$FAKE_DASH_LOG") == 1 ]] && grep -q "Call recorded: Call New" "$FAKE_DASH_LOG"'
+rm -rf "$CALLD" "$CR"; mkdir -p "$CR"; : > "$FAKE_STENO_LOG"; : > "$FAKE_DASH_LOG"; : > "$W/phone.log"
+mk "$CR/Call recording Tri_261209_160000.m4a" 900
+for i in 1 2 3 4 5; do FAKE_STENO_FAIL=Tri pullrun; done
+check "a transcript that keeps failing: stenographr tried 3 times, then left alone" '[[ $(grep -c Tri "$FAKE_STENO_LOG") == 3 ]]'
+check "reported once as given up, in .failed" '[[ $(grep -c "giving up on call Call recording Tri" "$W/phone.log") == 1 ]] && grep -q "Tri" "$CALLD/.failed"'
+pullrun
+check "it stays out of later runs even when stenographr would work" '[[ $(grep -c Tri "$FAKE_STENO_LOG") == 3 ]]'
+
+echo "T34 audio sync refuses an empty laptop listing when the manifest knows many files for it"
+mkdir -p "$W/mhold"; mv "$MUS" "$W/mhold/music"; mkdir -p "$MUS"; cp "$MAN" "$W/man.t34"
+for i in 1 2 3 4 5 6 7 8; do printf 'music/gone %d.mp3\t100\n' "$i" >> "$MAN"; done
+runm "yes"
+check "empty folder + 8+ manifest entries: refused, nothing pushed/pulled/deleted, clear warning" '[[ $(cat $W/rc) != 0 ]] && ! grep -qE "^(push|pull)|rm " "$FAKE_ADB_LOG" && grep -qi "refusing" "$W/out" && grep -q "ERROR" "$W/phone.log" && [[ -e "$PM/it'"'"'s here.mp3" ]]'
+cp "$W/man.t34" "$MAN"; runm ""
+check "a handful in the manifest is not refused (small folder)" '! grep -qi "refusing" "$W/out"'
+rm -rf "$MUS"; mv "$W/mhold/music" "$MUS"; cp "$W/man.t34" "$MAN"
 
 echo; echo "$pass passed, $fail failed"; (( fail == 0 ))

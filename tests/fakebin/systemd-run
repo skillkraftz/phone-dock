@@ -1,2 +1,20 @@
-#!/bin/sh
+#!/bin/bash
+# Fake systemd-run. scrcpy unit: record the command line. phone-calls unit: run the command like systemd would
+# (own environment: only the --setenv values on top of the caller's), logging "unit-start"/"unit-end" to
+# $FAKE_UNIT_LOG; in the foreground, or detached when FAKE_SYSTEMD_RUN_BG=1 (the caller must not wait for it).
+unit= env=()
+while (( $# )); do
+  case $1 in
+    --unit=*) unit=${1#--unit=}; shift ;;
+    --setenv=*) env+=("${1#--setenv=}"); shift ;;
+    --*) shift ;;
+    *) break ;;
+  esac
+done
+if [[ $unit == phone-calls ]]; then
+  echo "systemd-run $unit $*" >> "${FAKE_UNIT_LOG:-/dev/null}"
+  run() { echo "unit-start" >> "${FAKE_UNIT_LOG:-/dev/null}"; env "${env[@]}" "$@" >> "${FAKE_UNIT_OUT:-/dev/null}" 2>&1 </dev/null; echo "unit-end" >> "${FAKE_UNIT_LOG:-/dev/null}"; }
+  if [[ -n ${FAKE_SYSTEMD_RUN_BG:-} ]]; then run "$@" 9>&- & else run "$@" 9>&-; fi
+  exit 0
+fi
 echo "$@" > "$FAKE_SCRCPY_ARGS"

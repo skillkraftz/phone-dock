@@ -10,6 +10,10 @@ KEEP_DAYS=60
 TRANSCRIBE=1                                     # clips menu: transcribe the originals first (stenographr)
 CLIPS_MENU_DAYS=14                              # how many recording dates the clips menu lists before "a"
 MENU_MONITOR=eDP-1
+TALK_DAYS=2                                      # a transcript older than this is not announced in Talk (first run after an upgrade)
+CALL_FAIL_MAX=3                                  # transcript attempts per call before it is left alone ($CALLS/.failed)
+MD5_BATCH_BYTES=${MD5_BATCH_BYTES:-20000}        # max length of the file names in one adb md5sum command line
+SYNC_EMPTY_MAX=5                                 # audio sync: an empty laptop folder with more manifest entries than this is refused
 LIB=$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")
 CONFIG=${PHONE_CONFIG:-$HOME/.config/phone/config}
 [[ -f $CONFIG ]] && . "$CONFIG"
@@ -47,20 +51,56 @@ list_phone() (
     | tr -d '\r' | sed "s#\t$CAM/#\t#" | sort -t$'\t' -k3
 )
 
-# is_pulled NAME SIZE [PHONE_MD5]: .pulled lines are name|size|md5 (old ones: name|size). With an md5, a name|size
-# hit whose recorded md5s all differ is a recycled name (new content), not a pulled file. Old two-field lines
-# have no md5 to compare, so they count as pulled as before.
+# .pulled lines are name|size|md5|mtime (older: name|size|md5, or name|size). Names may contain "|", so the fields
+# are cut off the right of the "name|size" key.
+# is_pulled NAME SIZE [PHONE_MD5]: with an md5, a name|size hit whose recorded md5s all differ is a recycled name
+# (new content), not a pulled file. Old two-field lines have no md5 to compare, so they count as pulled as before.
 is_pulled() {
-  local k="$1|$2" l
+  local k="$1|$2" l r
   while IFS= read -r l; do
     [[ $l == "$k" ]] && return 0                         # old two-field line
     [[ $l == "$k|"* ]] || continue
-    [[ -z ${3:-} || ${l#"$k|"} == "$3" ]] && return 0
+    r=${l#"$k|"}
+    [[ -z ${3:-} || ${r%%|*} == "$3" ]] && return 0
   done < <(grep -F -- "$k" "$PULLED")
   return 1
 }
-# has_md5_record NAME SIZE: .pulled has a name|size|md5 line (so a phone md5 is worth fetching)
-has_md5_record() { grep -Fq -- "$1|$2|" "$PULLED"; }
+# pulled_state NAME SIZE MTIME -> yes (recorded with this mtime, or a two-field line: nothing to ask the phone),
+# no (never pulled at this size), ask (recorded, but with another mtime: the phone's md5 decides),
+# legacy (only lines without an mtime: ask only for recent files, a full read of the camera roll is too slow)
+pulled_state() {
+  local k="$1|$2" l r seen=0 mt=0
+  while IFS= read -r l; do
+    [[ $l == "$k" ]] && { echo yes; return; }
+    [[ $l == "$k|"* ]] || continue
+    r=${l#"$k|"}; seen=1
+    [[ $r == *"|"* ]] && { mt=1; [[ ${r#*|} == "$3" ]] && { echo yes; return; }; }
+  done < <(grep -F -- "$k" "$PULLED")
+  (( ! seen )) && echo no || { (( mt )) && echo ask || echo legacy; }
+}
+# phone_md5s NAME...: fills the associative array pmd5 (caller's) with the phone's md5 of each camera file, in batches
+# short enough for adb's command line. A failed batch is logged and leaves those names unset (callers then trust name|size).
+phone_md5s() {
+  local n args="" bad=0 h line
+  flush() {
+    [[ -n $args ]] || return 0
+    local out rc=0
+    out=$(adb -d shell "cd $CAM && md5sum --$args" 2>&1 </dev/null) || rc=$?
+    while IFS= read -r line; do
+      line=${line%$'\r'}; h=${line%% *}
+      [[ $h =~ ^[0-9a-f]{32}$ ]] && pmd5["${line#*  }"]=$h
+    done <<<"$out"
+    (( rc )) && { bad=$((bad+1)); log "WARNING: adb md5sum failed (exit $rc): ${out//$'\n'/ | }"; }
+    args=""
+  }
+  for n in "$@"; do
+    (( ${#args} + ${#n} > MD5_BATCH_BYTES )) && flush
+    args+=" $(shq "$n")"
+  done
+  flush
+  (( bad )) && log "WARNING: phone md5 unavailable for some files; trusting the recorded name and size for them"
+  return 0
+}
 
 # shot_ym NAME MTIME -> YYYY/MM. A camera name with a date (IMG_/VID_/PXL_YYYYMMDD…, YYYYMMDD_HHMMSS) wins over
 # mtime so the folder matches dashbeam's; anything else falls back to mtime.
@@ -168,6 +208,24 @@ call_who() {
 # call_dest NAME MTIME -> $CALLS/YYYY/MM
 call_dest() { local s; s=$(call_stamp "$1" "$2"); printf '%s/%s\n' "$CALLS" "$(tr - / <<<"${s:0:7}")"; }
 
+# The audio extensions a call recording may have (the phone side, the laptop side and the mp3 step all use this one list).
+CALL_EXT_RE='\.(m4a|mp3|amr|3ga|aac|wav|ogg|opus|3gp)$'
+# call_files [--no-mp3]: every call audio file under $CALLS, sorted (mp3s only if they are phone originals, see call_is_ours)
+call_files() {
+  local f
+  while IFS= read -r f; do
+    [[ ${f,,} =~ $CALL_EXT_RE ]] || continue
+    [[ ${1:-} == --no-mp3 && ${f,,} == *.mp3 ]] && continue
+    printf '%s\n' "$f"
+  done < <(find "$CALLS" -type f 2>/dev/null | sort)
+}
+# call_is_ours FILE: an .mp3 that phone-dock made from another recording, not a call of its own. A phone-original
+# mp3 was pulled, so its name is in .pulled; ours never is. (Survives the original being deleted to save space.)
+call_is_ours() {
+  [[ ${1,,} == *.mp3 ]] || return 1
+  ! awk -F'|' -v n="${1##*/}" '$1 == n { f = 1 } END { exit !f }' "$PULLED"
+}
+
 # list_calls_phone -> one record per line, fields tab-separated:
 #   "dir<TAB>PATH<TAB>present|missing"          every CALL_DIRS entry
 #   "file<TAB>size<TAB>mtime<TAB>dir<TAB>name"  EVERY regular file in a present one (hidden .pending-* too: pull_calls
@@ -191,7 +249,7 @@ list_calls_phone() {
 # pull_calls: copy new call recordings (md5-verified, same .pulled ledger as photos). Runs inside pull_new, so it
 # updates its counters calls_new and calls_failed.
 pull_calls() {
-  local listing kind size mtime dir name tmp want got dest dest_name d known
+  local listing kind size mtime dir name tmp want got dest dest_name d known psize seen=0
   listing=$(list_calls_phone) || { log "ERROR: could not list the call recordings folders on the phone"; calls_failed=$((calls_failed+1)); return 0; }
   # Say what the phone has, so a missing call can be explained from the log alone.
   while IFS=$'\t' read -r kind size mtime dir name; do
@@ -205,8 +263,8 @@ pull_calls() {
     [[ $kind == file && -n $name ]] || continue
     if   [[ $name == .* ]];                                                          then log "call file $dir/$name ($size B): skipped, hidden (a recording still being written?), retried next plug-in"; continue
     elif (( size == 0 ));                                                            then log "call file $dir/$name: skipped, 0 bytes (still being written?), retried next plug-in"; continue
-    elif [[ ! ${name,,} =~ \.(m4a|mp3|amr|3ga|aac|wav|ogg|opus|3gp)$ ]];                then log "call file $dir/$name ($size B): skipped, not an audio extension"; continue
-    elif is_pulled "$name" "$size";                                                  then log "call file $dir/$name ($size B): skipped, already pulled"; continue
+    elif [[ ! ${name,,} =~ $CALL_EXT_RE ]];                                          then log "call file $dir/$name ($size B): skipped, not an audio extension"; continue
+    elif is_pulled "$name" "$size";                                                  then seen=$((seen+1)); continue   # counted, not logged one by one
     fi
     log "call file $dir/$name ($size B): new, pulling"
     dest=$(call_dest "$name" "$mtime"); tmp=$TMP/call.$name
@@ -214,7 +272,7 @@ pull_calls() {
     printf '[call] %s (%s)\n' "$name" "$(human "$size")"
     adb -d pull -a "$dir/$name" "$tmp" >&2 || { log "pull failed: call $name"; calls_failed=$((calls_failed+1)); continue; }
     want=$(adb -d shell "md5sum $(shq "$dir/$name")" | tr -d '\r' | cut -d' ' -f1)
-    got=$(md5sum "$tmp" | cut -d' ' -f1)
+    got=$(md5sum "$tmp" | cut -d' ' -f1); psize=$(stat -c %s "$tmp")
     if [[ -z $want || $want != "$got" ]]; then
       log "CHECKSUM MISMATCH call $name (phone=$want local=$got), left in $tmp"; calls_failed=$((calls_failed+1)); continue
     fi
@@ -226,10 +284,11 @@ pull_calls() {
     else
       log "MOVE FAILED call $name -> $dest/$dest_name, left in $tmp"; calls_failed=$((calls_failed+1)); continue
     fi
-    echo "$name|$size|$got" >> "$PULLED"
+    echo "$name|$psize|$got|$mtime" >> "$PULLED"
     calls_new=$((calls_new+1))
-    log "pulled call ${dest#"$CALLS"/}/$dest_name ($(human "$size")) md5 ok"
+    log "pulled call ${dest#"$CALLS"/}/$dest_name ($(human "$psize")) md5 ok"
   done <<<"$listing"
+  log "call files already pulled: $seen"
 }
 
 # talk_call FILE: one Talk line for a transcribed call. Duration is rounded up to whole minutes.
@@ -250,61 +309,114 @@ talk_call() {
     || { log "ERROR: dashbeam say failed for call $b (retried next plug-in)"; return 1; }
 }
 
-# mp3_calls: a mono voice-rate .mp3 beside every pulled .m4a call (the original stays). -n never overwrites;
-# encoding goes to a .part file so a half-written mp3 is never mistaken for done. A failure is an ERROR, retried next
-# plug-in, and never blocks the pull.
+# mp3_calls: a mono voice-rate .mp3 beside every pulled call that is not one already (the original stays). -n never
+# overwrites; encoding goes to a .part file so a half-written mp3 is never mistaken for done. A failure is an ERROR,
+# retried next plug-in, and never blocks the pull. Counts into the globals mp3_made and mp3_bad.
 mp3_calls() {
-  local f out made=0 bad=0
+  local f out
   while IFS= read -r f; do
     out=${f%.*}.mp3; [[ -e $out ]] && continue
-    if ! command -v ffmpeg >/dev/null; then log "ERROR: ffmpeg is not on PATH: call mp3s will be retried next plug-in"; echo "ERROR: ffmpeg is not on PATH, no call mp3s"; return 0; fi
+    if ! command -v ffmpeg >/dev/null; then log "ERROR: ffmpeg is not on PATH: call mp3s will be retried next plug-in"; mp3_bad=$((mp3_bad+1)); return 0; fi
     rm -f "$out.part"
     if ffmpeg -nostdin -v error -n -i "$f" -vn -ac 1 -b:a 64k -f mp3 "$out.part" </dev/null && mv -n "$out.part" "$out"; then
-      made=$((made+1)); log "mp3 ok: ${out##*/}"
+      mp3_made=$((mp3_made+1)); log "mp3 ok: ${out##*/}"
     else
-      rm -f "$out.part"; bad=$((bad+1)); log "ERROR: mp3 conversion failed for call ${f##*/} (retried next plug-in)"; echo "ERROR: mp3 conversion failed for call ${f##*/} (retried next plug-in)"
+      rm -f "$out.part"; mp3_bad=$((mp3_bad+1)); log "ERROR: mp3 conversion failed for call ${f##*/} (retried next plug-in)"; echo "ERROR: mp3 conversion failed for call ${f##*/} (retried next plug-in)"
     fi
-  done < <(find "$CALLS" -type f -iname '*.m4a' 2>/dev/null | sort)
-  (( made + bad )) && echo "Call mp3s: $made made, $bad failed"
+  done < <(call_files --no-mp3)
+  (( mp3_made + mp3_bad )) && echo "Call mp3s: $mp3_made made, $mp3_bad failed"
   return 0
+}
+
+# call_tries FILE -> failed transcript attempts so far, from $CALLS/.failed ("count<TAB>relative path"). At CALL_FAIL_MAX
+# the call is left alone.
+call_tries() { awk -F'\t' -v k="${1#"$CALLS"/}" '$2 == k { c = $1 } END { print c + 0 }' "$CALLS/.failed" 2>/dev/null; }
+# call_tried FILE: one more failed attempt (rewritten through a temp file)
+call_tried() {
+  local k=${1#"$CALLS"/} n; n=$(call_tries "$1")
+  { [[ -f $CALLS/.failed ]] && awk -F'\t' -v k="$k" '$2 != k' "$CALLS/.failed"; printf '%d\t%s\n' $((n+1)) "$k"; } > "$CALLS/.failed.new" \
+    && mv -f "$CALLS/.failed.new" "$CALLS/.failed"
 }
 
 # transcribe_calls: every pulled call without a transcript (so failures are retried next plug-in), one stenographr call
 # per month folder so the model loads once. The transcript is steno_txt's name; "failed" means it is not there after
 # stenographr ran (its exit status is logged, it can't say which of several files failed). A failure is an ERROR on screen
-# and in the log, never a failed pull. A call with a transcript gets one Talk line, recorded in $CALLS/.talked so it is
-# said once, also for transcripts made by an earlier run, and retried if Talk was down.
+# and in the log, never a failed pull; after CALL_FAIL_MAX tries a call is left alone, reported once, and listed in
+# $CALLS/.failed (delete its line to try again). A call with a transcript gets one Talk line, recorded in $CALLS/.talked
+# so it is said once, also for transcripts made by an earlier run, and retried if Talk was down. A transcript older than
+# TALK_DAYS is marked as said without saying it (first run after an upgrade). Talk goes out also when TRANSCRIBE=0.
+# Counts into the globals tr_made and tr_bad.
 transcribe_calls() {
-  [[ $TRANSCRIBE == 1 ]] || return 0
-  local -A todo=(); local -a say_for=(); local f d made=0 bad=0 rc k
+  local -A todo=(); local -a say_for=(); local f d rc k t quiet=0
   while IFS= read -r f; do
-    [[ $f == *.mp3 && -e ${f%.*}.m4a ]] && continue   # our own copy of an .m4a, not a second call
+    call_is_ours "$f" && continue                    # our own mp3, not a call of its own
     if [[ -e $(steno_txt "$f" "${f%/*}") ]]; then call_talked "$f" || say_for+=("$f")
-    else todo[${f%/*}]+="$f"$'\n'; fi
-  done < <(find "$CALLS" -type f \( -iname '*.m4a' -o -iname '*.mp3' -o -iname '*.amr' -o -iname '*.3ga' -o -iname '*.aac' -o -iname '*.wav' -o -iname '*.ogg' -o -iname '*.opus' -o -iname '*.3gp' \) 2>/dev/null | sort)
+    elif [[ $TRANSCRIBE == 1 ]]; then
+      (( $(call_tries "$f") >= CALL_FAIL_MAX )) || todo[${f%/*}]+="$f"$'\n'
+    fi
+  done < <(call_files)
   local -a files
   if (( ${#todo[@]} )); then
     if ! command -v stenographr >/dev/null; then
       log "ERROR: stenographr is not on PATH: call transcripts will be retried next plug-in"; echo "ERROR: stenographr is not on PATH, no call transcripts"
+      tr_bad=$((tr_bad+1))
     else
       for d in "${!todo[@]}"; do
         mapfile -t files < <(grep . <<<"${todo[$d]}")
         echo "== transcribing ${#files[@]} call(s) in ${d#"$CALLS"/}"
         rc=0; stenographr clip "${files[@]}" --out "$d" </dev/null || rc=$?
         for f in "${files[@]}"; do
-          if [[ -e $(steno_txt "$f" "$d") ]]; then made=$((made+1)); log "transcript ok: ${f##*/}"; say_for+=("$f")
-          else bad=$((bad+1)); log "ERROR: transcript failed for call ${f##*/} (stenographr exit $rc, no $(steno_txt "$f" "$d" | sed 's#.*/##'); retried next plug-in)"; echo "ERROR: transcript failed for call ${f##*/} (retried next plug-in)"; fi
+          if [[ -e $(steno_txt "$f" "$d") ]]; then tr_made=$((tr_made+1)); log "transcript ok: ${f##*/}"; say_for+=("$f")
+          else
+            tr_bad=$((tr_bad+1)); call_tried "$f"; t=$(call_tries "$f")
+            log "ERROR: transcript failed for call ${f##*/} (stenographr exit $rc, no $(steno_txt "$f" "$d" | sed 's#.*/##'); try $t of $CALL_FAIL_MAX)"
+            echo "ERROR: transcript failed for call ${f##*/} (try $t of $CALL_FAIL_MAX)"
+            (( t >= CALL_FAIL_MAX )) && { log "ERROR: giving up on call ${f##*/} after $t tries; delete its line in $CALLS/.failed to try again"; echo "ERROR: giving up on call ${f##*/} after $t tries"; }
+          fi
         done
       done
-      (( made + bad )) && echo "Call transcripts: $made made, $bad failed"
+      (( tr_made + tr_bad )) && echo "Call transcripts: $tr_made made, $tr_bad failed"
     fi
   fi
-  for f in "${say_for[@]}"; do talk_call "$f" && printf '%s\n' "${f#"$CALLS"/}" >> "$CALLS/.talked"; done
+  for f in "${say_for[@]}"; do
+    t=$(steno_txt "$f" "${f%/*}")
+    if (( $(date +%s) - $(stat -c %Y "$t") > TALK_DAYS*86400 )); then
+      quiet=$((quiet+1)); printf '%s\n' "${f#"$CALLS"/}" >> "$CALLS/.talked"; continue
+    fi
+    talk_call "$f" && printf '%s\n' "${f#"$CALLS"/}" >> "$CALLS/.talked"
+  done
+  (( quiet )) && log "calls: $quiet old transcript(s) marked as announced without a Talk line (older than $TALK_DAYS days)"
   return 0
 }
 
 # call_talked FILE: has its Talk line gone out?
 call_talked() { grep -qxF -- "${1#"$CALLS"/}" "$CALLS/.talked" 2>/dev/null; }
+
+# calls_job: what runs after the pull, in its own unit (see start_calls_job): mp3 copies, transcripts, Talk lines.
+# One summary line in the log; failures also go to Talk once per run. Needs no phone. Its own lock, so two never overlap.
+calls_job() (
+  exec 8>"$(dirname "$LOG")/phone-calls.lock"
+  flock -n 8 || { log "calls: another call job is running"; return 0; }
+  local mp3_made=0 mp3_bad=0 tr_made=0 tr_bad=0 bad
+  mp3_calls
+  transcribe_calls
+  log "calls: $mp3_made mp3 made, $mp3_bad failed; $tr_made transcript(s) made, $tr_bad failed"
+  bad=$((mp3_bad + tr_bad))
+  (( bad )) && { dashbeam say "⚠️ phone-dock: $bad call mp3/transcript failure(s), see $LOG" >/dev/null 2>&1 </dev/null || log "ERROR: dashbeam say failed for the call failure summary"; }
+  return 0
+)
+
+# start_calls_job: run calls_job as its own transient user unit (like scrcpy) so the menu never waits for ffmpeg or
+# stenographr. The unit gets a clean environment: PATH (stenographr and dashbeam live in ~/.local/bin) and the config
+# path are passed on. The caller must have released the pull lock (fd 9).
+start_calls_job() {
+  systemctl --user is-active --quiet phone-calls && { log "calls: the previous call job is still running"; return 0; }
+  systemctl --user reset-failed phone-calls 2>/dev/null
+  systemd-run --user --quiet --unit=phone-calls --collect --setenv=PATH="$PATH" ${PHONE_CONFIG:+--setenv=PHONE_CONFIG="$PHONE_CONFIG"} \
+      "$LIB/../bin/phone-calls" 9>&- 8>&- >/dev/null 2>&1 \
+    || { log "ERROR: systemd-run failed to start the call job; mp3s and transcripts wait for the next plug-in"; return 1; }
+  echo "Call mp3s and transcripts continue in the background (journalctl --user -u phone-calls; summary in $LOG)"
+}
 
 pull_new() (   # subshell on purpose: the lock on fd 9 is released when this returns, not held by the caller's shell
   local clips_on=1; [[ ${1:-} == --no-clips ]] && clips_on=0
@@ -319,28 +431,37 @@ pull_new() (   # subshell on purpose: the lock on fd 9 is released when this ret
     say "=== Couldn't read the phone, nothing pulled ==="; return 1; }
   log "phone has $(wc -l <<<"$listing") files in camera folder"
 
-  # Recycled names: for recent already-pulled files with a recorded md5, ask the phone for its md5 in one call and
-  # compare. Old files are skipped (a full read of the whole camera roll each plug-in is too slow); on adb failure
-  # nothing is fetched and the name|size match stands.
-  local -A pmd5=(); local -a chk=(); local h n args=""
+  # Recycled names. A file recorded with the same size and mtime is the one we pulled: the phone is not asked.
+  # Same size but another mtime (or a legacy line without an mtime, recent files only): ask the phone for its md5,
+  # in batches, and compare. If adb fails, nothing is fetched and the name|size match stands (a warning is logged).
+  local -A pmd5=() st=(); local -a ask=()
   while IFS=$'\t' read -r size mtime name; do
-    [[ -n $name ]] && (( mtime >= cutoff )) && has_md5_record "$name" "$size" && chk+=("$name")
+    [[ -n $name ]] || continue
+    st[$name]=$(pulled_state "$name" "$size" "$mtime")
+    case ${st[$name]} in
+      ask) ask+=("$name") ;;
+      legacy) if (( mtime >= cutoff )); then ask+=("$name"); else st[$name]=yes; fi ;;
+    esac
   done <<<"$listing"
-  if (( ${#chk[@]} )); then
-    for n in "${chk[@]}"; do args+=" $(shq "$n")"; done
-    while read -r h n; do [[ -n $n ]] && pmd5[${n# }]=$h; done \
-      < <(adb -d shell "cd $CAM && md5sum --$args" 2>/dev/null | tr -d '\r')
-  fi
+  (( ${#ask[@]} )) && phone_md5s "${ask[@]}"
 
   local -a todo=()                              # new files only
   while IFS=$'\t' read -r size mtime name; do
     [[ -n $name ]] || continue
-    if is_pulled "$name" "$size" "${pmd5[$name]:-}"; then (( mtime < cutoff )) && old=$((old+1)); else todo+=("$size"$'\t'"$mtime"$'\t'"$name"); fi
+    case ${st[$name]} in
+      no) todo+=("$size"$'\t'"$mtime"$'\t'"$name"); continue ;;
+      ask|legacy)
+        if [[ -n ${pmd5[$name]:-} ]]; then
+          if ! is_pulled "$name" "$size" "${pmd5[$name]}"; then todo+=("$size"$'\t'"$mtime"$'\t'"$name"); continue; fi
+          echo "$name|$size|${pmd5[$name]}|$mtime" >> "$PULLED"   # same bytes, new mtime: remember it, so the phone isn't asked again
+        fi ;;
+    esac
+    (( mtime < cutoff )) && old=$((old+1))
   done <<<"$listing"
 
   if (( ${#todo[@]} )); then say "=== PULLING ${#todo[@]} NEW FILES — DO NOT UNPLUG THE PHONE ==="
   else say "=== Nothing new on the phone ==="; fi
-  local i=0 kind ym dest tmp want got dest_name
+  local i=0 kind ym dest tmp want got dest_name psize
   for entry in "${todo[@]}"; do
     IFS=$'\t' read -r size mtime name <<<"$entry"; i=$((i+1))
     case ${name,,} in *.mp4|*.mov|*.mkv|*.3gp) kind=videos ;; *) kind=photos ;; esac
@@ -351,7 +472,7 @@ pull_new() (   # subshell on purpose: the lock on fd 9 is released when this ret
     adb -d pull -a "$CAM/$name" "$tmp" >&2 || { log "pull failed: $name"; failed=$((failed+1)); continue; }
     printf '        verifying md5...\r'
     want=$(adb -d shell "md5sum $(shq "$CAM/$name")" | tr -d '\r' | cut -d' ' -f1)
-    got=$(md5sum "$tmp" | cut -d' ' -f1)
+    got=$(md5sum "$tmp" | cut -d' ' -f1); psize=$(stat -c %s "$tmp")   # what we really copied: the file may have grown since it was listed
     if [[ -z $want || $want != "$got" ]]; then
       log "CHECKSUM MISMATCH $name (phone=$want local=$got), left in $tmp"; failed=$((failed+1)); continue
     fi
@@ -379,8 +500,8 @@ pull_new() (   # subshell on purpose: the lock on fd 9 is released when this ret
         log "MOVE FAILED $name -> $dest/$dest_name (not writable?), left in $tmp"; failed=$((failed+1)); continue
       fi
     fi
-    echo "$name|$size|$got" >> "$PULLED"
-    log "pulled $kind/$ym/$dest_name ($(human "$size")) md5 ok"
+    echo "$name|$psize|$got|$mtime" >> "$PULLED"
+    log "pulled $kind/$ym/$dest_name ($(human "$psize")) md5 ok"
 
     if [[ $kind == videos ]]; then
       videos=$((videos+1))
@@ -403,8 +524,8 @@ pull_new() (   # subshell on purpose: the lock on fd 9 is released when this ret
   notify "Phone pull complete" "$msg"
   local bad=""; (( failed )) && bad=", $failed FAILED"
   say "=== PULL FINISHED ($photos photos, $videos videos, $calls_new calls$bad) — safe to unplug ==="
-  mp3_calls                                      # before transcripts so the Talk line can link the audio
-  transcribe_calls                               # needs no phone; a failure here never changes the result
+  exec 9>&-                                      # release the pull lock before the slow part
+  start_calls_job || true                        # mp3s and transcripts need no phone; never changes the result
   (( failed == 0 ))
 )
 
@@ -529,7 +650,7 @@ sync_laptop_path() { printf '%s/%s' "$(sync_laptop "${1%%/*}")" "${1#*/}"; }
 sync_audio() {
   local dry=0; [[ ${1:-} == --dry-run ]] && dry=1
   wait_for_phone || return 1
-  local name rel size lap pb find_cmd out
+  local name rel size lap pb find_cmd out nm nl kk
   local -A L=() P=() M=()          # key "music/<rel>" -> size
   local -a push=() pull=() del=() differ=() keep=()
 
@@ -550,6 +671,15 @@ sync_audio() {
       while IFS=$'\t' read -r size rel; do [[ -n $rel ]] && L["$name/$rel"]=$size
       done < <(cd "$lap" && find . -type f -printf '%s\t%P\n')
       find_cmd="find $(shq "$pb") -type f -exec stat -c '%s	%n' {} +"
+    fi
+    # An empty laptop listing while the manifest remembers many files is an unmounted or emptied folder, not
+    # "you deleted everything": same refusal as a missing folder, or every one of them would be offered for deletion.
+    nm=$(grep -c "^$name/" "$SYNC_MANIFEST" 2>/dev/null) || nm=0; nl=0
+    for kk in "${!L[@]}"; do [[ $kk == "$name/"* ]] && nl=$((nl+1)); done
+    if (( nl == 0 && nm > SYNC_EMPTY_MAX )); then
+      log "audio: ERROR $lap is empty but the manifest knows $nm files in it (drive not mounted? folder emptied?), refusing to sync"
+      echo "REFUSING to sync $name: $lap is empty but $nm files were in sync last time. Nothing was changed. Restore the folder, or delete $SYNC_MANIFEST if you really emptied it on purpose."
+      return 1
     fi
     out=$(adb -d shell "if [ -d $(shq "$pb") ]; then $find_cmd; fi; echo __END__" | tr -d '\r') \
       || { log "audio: ERROR could not list $pb"; return 1; }

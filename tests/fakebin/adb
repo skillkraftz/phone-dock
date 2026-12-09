@@ -5,9 +5,12 @@ P=$FAKE_PHONE
 printf '%s\n' "$*" >> "$FAKE_ADB_LOG"
 case $1 in
   wait-for-device) exit 0 ;;
-  pull) shift; [[ $1 == -a ]] && shift; cp -p "${1/#\/sdcard/$P}" "$2"; echo "$1: 1 file pulled" >&2 ;;
+  pull) shift; [[ $1 == -a ]] && shift
+    [[ -n $FAKE_ADB_GROW && $1 == *"$FAKE_ADB_GROW" ]] && echo grown >> "${1/#\/sdcard/$P}"   # the file grew after it was listed
+     cp -p "${1/#\/sdcard/$P}" "$2"; echo "$1: 1 file pulled" >&2 ;;
   push) shift; cp "$1" "${2/#\/sdcard/$P}" && echo "$1: 1 file pushed" >&2 ;;
   shell) [[ -n $FAKE_ADB_SHELL_FAIL ]] && { echo 'error: closed' >&2; exit 1; }
+    [[ -n $FAKE_ADB_MD5_FAIL && $* == *"md5sum --"* ]] && { echo 'error: closed' >&2; exit 1; }
     shift; cmd="$*"; sh -c "${cmd//\/sdcard/$P}" | sed "s#$P#/sdcard#g" ;;
   *) echo "fake adb: unsupported: $*" >&2; exit 1 ;;
 esac
