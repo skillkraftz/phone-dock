@@ -301,7 +301,7 @@ chmod 755 "$PH"
 check "unwritable destination: not in .pulled" '[[ ! -s $R/.pulled ]]'
 check "unwritable destination: temp copy kept, counted failed, shown" '[[ -e $R/.tmp/20260410_100000.jpg ]] && grep -q "rc=1" "$W/out" && grep -q "1 FAILED" "$W/out" && grep -q "MOVE FAILED" "$W/phone.log"'
 dbpull
-check "retry once writable: pulled and recorded" '[[ -e $PH/20260410_100000.jpg ]] && grep -qx "20260410_100000.jpg|400" "$R/.pulled"'
+check "retry once writable: pulled and recorded" '[[ -e $PH/20260410_100000.jpg ]] && grep -qE "^20260410_100000.jpg\|400\|[0-9a-f]{32}$" "$R/.pulled"'
 dbreset
 
 echo "T21 trim deletes only what has a local copy of that name and size"
@@ -318,6 +318,48 @@ check "photo and video with a local copy deleted from phone" '[[ ! -e $CAMF/a.jp
 check "no local copy / wrong size / recent: kept on phone" '[[ -e $CAMF/b.jpg && -e $CAMF/c.jpg && -e $CAMF/new.jpg ]]'
 FAKE_ADB_SHELL_FAIL=1 trimrun yes
 check "trim with failed listing: error, nothing deleted" 'grep -q "Couldn.t read the phone" "$W/out" && [[ -e $CAMF/b.jpg ]]'
+dbreset
+
+echo "T25 a recycled name with the same size is pulled again; old two-field lines still count"
+dbreset
+mk "$CAMF/x.jpg" 400; dbpull
+m1=$(md5of "$CAMF/x.jpg"); ym=$(date +%Y/%m)
+check "new entry is name|size|md5" 'grep -qx "x.jpg|400|$m1" "$R/.pulled"'
+mk "$CAMF/x.jpg" 400; m2=$(md5of "$CAMF/x.jpg"); dbpull
+check "same name+size, other content: pulled beside the first" '[[ $(md5of "$R/photos/$ym/x.jpg") == $m1 && $(md5of "$R/photos/$ym/x-${m2:0:8}.jpg") == $m2 ]]'
+dbpull
+check "third pull: nothing new" 'grep -qi "nothing new" "$W/out" && [[ $(find "$R/photos" -type f | wc -l) == 2 ]]'
+mk "$CAMF/old.jpg" 300; echo "old.jpg|300" >> "$R/.pulled"; dbpull
+check "old two-field line: not pulled again" 'grep -qi "nothing new" "$W/out" && [[ ! -e $R/photos/$ym/old.jpg ]]'
+dbreset
+
+echo "T26 a clip older than its source video is rebuilt"
+rm -rf "$R/videos" "$CL"; FF=$FAKE_FF_LOG
+mkv 20260301_120000.mp4 "2026-03-01 12:05:00"
+clipsrun "1"; clipsrun "1"
+check "unchanged source: clip kept" 'grep -q "0 made, 1 already done" "$W/out" && [[ $(ffn) == 0 ]]'
+settime "2030-01-01 00:00:00" "$R/videos/2026/03/20260301_120000.mp4"
+clipsrun "1"
+check "source newer than clip: rebuilt" 'grep -q "1 made, 0 already done" "$W/out" && [[ $(ffn) == 1 ]]'
+rm -rf "$R/videos" "$CL"
+
+echo "T27 the .uploaded rewrite takes .uploaded.lock and goes through a temp file"
+dbreset
+mk "$CAMF/20260410_100000.jpg" 400; settime "2026-04-10 10:00:00" "$CAMF/20260410_100000.jpg"
+mk "$PH/20260410_100000.jpg" 380; echo "20260410_100000.jpg|$(md5of "$PH/20260410_100000.jpg")" > "$U"; echo "other.jpg|abc" >> "$U"
+( exec 8>"$R/.uploaded.lock"; flock 8; sleep 2 ) & sleep 0.3
+t0=$(date +%s.%N); dbpull; t1=$(date +%s.%N); wait
+check "rewrite waited for the lock holder" '(( $(echo "$t1 - $t0 > 1.0" | bc -l) ))'
+check "rewrite done, others kept, no temp left" '[[ $(cat "$U") == "other.jpg|abc" && ! -e $U.new ]] && [[ $(ls -A "$R" | grep -c "^.uploaded\.") == 1 ]]'
+dbreset
+
+echo "T28 camera-style names are filed under the month in the name, others by mtime"
+rm -rf "$R/photos" "$R/videos" "$R/.pulled"
+for n in IMG_20250115_101010.jpg PXL_20250216_101010123.jpg 20250317_101010.jpg IMG_20251399_1.jpg plain.jpg; do
+  mk "$CAMF/$n" 200; settime "2026-04-10 10:00:00" "$CAMF/$n"; done
+dbpull
+check "IMG_ / PXL_ / bare stamp: month from the name" '[[ -e $R/photos/2025/01/IMG_20250115_101010.jpg && -e $R/photos/2025/02/PXL_20250216_101010123.jpg && -e $R/photos/2025/03/20250317_101010.jpg ]]'
+check "bad date or no date: mtime month" '[[ -e $R/photos/2026/04/IMG_20251399_1.jpg && -e $R/photos/2026/04/plain.jpg ]]'
 dbreset
 
 echo; echo "$pass passed, $fail failed"; (( fail == 0 ))
