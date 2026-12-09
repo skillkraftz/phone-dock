@@ -16,7 +16,7 @@ Bash (plus small python helpers) that drives an Android phone over adb: on plug-
 | `systemd/`, `udev/` | Session unit and the udev rule that starts it |
 
 ## Tests
-`bash tests/run-tests.sh` (offline, takes seconds, ~105 checks). Add a section per behaviour; new checks must
+`bash tests/run-tests.sh` (offline, takes seconds, ~139 checks). Add a section per behaviour; new checks must
 fail on the code they guard (run them against the previous commit in a `git worktree`).
 Set fake mtimes through epoch (`settime`), not `touch -d "local time"`: uutils touch reads that as UTC.
 

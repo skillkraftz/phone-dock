@@ -1,7 +1,30 @@
 # phone-dock
 
-Plug in the Samsung and a session starts: new camera files are pulled over adb (md5-verified), scrcpy
-mirrors the phone fullscreen on the configured monitor, and a kitty window on the laptop screen shows a menu.
+Plug the Samsung into the laptop and everything happens by itself: new photos, videos and call recordings are
+copied off over adb (md5-verified), the screen is mirrored with scrcpy on the monitor you chose, and a menu window
+on the laptop offers clips, audio sync, trimming and reopening scrcpy. Nothing is deleted from the phone unless you
+type `yes`; nothing is ever deleted from the laptop by the code.
+
+## Daily use
+
+1. **Plug in.** udev starts the session. The pull runs first; when it says "safe to unplug" everything is copied and verified.
+   If something failed it says "had problems" instead. See [Troubleshooting](#troubleshooting).
+2. **Menu** (kitty window on the laptop screen):
+
+   ```
+   1) Make clips (edit-ready, constant frame rate)
+   2) Sync audio with phone (laptop is the master; deletes from phone only after you type yes)
+   3) Trim phone (delete old, already-pulled files; asks first)
+   4) Reopen scrcpy
+   q) Quit menu (scrcpy keeps running)
+   ```
+3. **Calls** you recorded on the phone arrive on the same pull, get an mp3 copy and a transcript, and a line is
+   posted to Talk through dashbeam. No menu step.
+4. Unplug. scrcpy ends by itself.
+
+From a terminal: `phone` (the menu), `phone-pull` (pull + clips), `phone-pull --no-clips`, `phone-pull --redo-clips`
+(rebuild clips left as `*.mp4.unverified`), `phone-pull --trim [days]` (default 60). `actions/20-audio --dry-run` prints
+just the audio-sync summary. There is no other `--help`; a bad option prints the `phone-pull` usage line.
 
 ## Layout
 
@@ -70,16 +93,18 @@ Turn on Samsung's call recording (Phone app, One UI 7+) for the calls you want t
 holds the contact or number and the date-time (`Call recording Jane Doe_261208_141530.m4a`). The month comes from
 that date-time, mtime only if the name has none.
 
-The phone folder is not confirmed on real hardware yet. The pull tries `/sdcard/Recordings/Call`,
+The pull tries `/sdcard/Recordings/Call`,
 `/sdcard/Recordings/Call recordings` and `/sdcard/Call`, whichever exist; set `CALL_DIRS=(...)` in the config to
 change that.
 
+- **mp3 copy.** Each pulled `.m4a` gets a mono 64 kbit/s `.mp3` beside it (the original stays; needs ffmpeg). A failure is
+  logged as an `ERROR` and retried at the next plug-in.
 - **Transcripts.** After "safe to unplug", every call without a `.txt` is transcribed with `stenographr` (one call
   per month folder, so the model loads once), writing `<name>.txt` beside the audio. Needs `TRANSCRIBE=1` (the
   default). A failure prints and logs an `ERROR`, never fails the pull, and is retried at the next plug-in.
 - **Talk.** Once a transcript exists, one line is posted through dashbeam:
-  `📞 Call recorded: <contact/number> <date time> (<min> min). Transcript: <link>` (duration rounded up to whole
-  minutes). The link comes from `dashbeam link`; if dashbeam does not share `$CALLS`, the line carries the plain path.
+  `📞 Call recorded: <contact/number> <date time> (<min> min). Audio: <link> Transcript: <link>` (duration rounded up to whole
+  minutes). Each call is announced once (`$CALLS/.talked`). Links come from `dashbeam link`; if dashbeam does not share `$CALLS`, the line carries the plain path.
 - **Never deleted.** Trim only looks at the camera folder, so call recordings stay on the phone.
 
 ## Audio sync
@@ -131,3 +156,19 @@ sed "s/YOUR_USER/$USER/" udev/99-phone-pull.rules | sudo tee /etc/udev/rules.d/9
 The rule file holds `YOUR_USER` where the login goes; the `sed` above fills in `$USER`. It then runs `systemctl --user -M $USER@.host start phone-pull.service`.
 The systemd unit expects the checkout at `~/projects/phone-dock` (edit `ExecStart` otherwise).
 Needs: adb, scrcpy, kitty, ffmpeg, xwininfo, gdbus, python3 (X11 via XWayland).
+
+## Troubleshooting
+
+- **"phone not found in adb within 30s"**: cable/port, and accept the USB-debugging prompt on the phone. `adb devices` should list it as `device`.
+- **Pull "had problems"**: read `~/.local/state/phone-pull.log` (every call file seen and why it was skipped is logged there). Failed files are
+  not in `.pulled`, so the next pull retries them; temp copies are in `$ROOT/.tmp`.
+- **No second session on replug**: the unit is `Type=simple`, so a session already open blocks a new one. Quit the menu, or
+  `systemctl --user stop phone-pull`.
+- **scrcpy on the wrong monitor**: set `SCRCPY_MONITOR_SERIAL` / `MENU_MONITOR` in `~/.config/phone/config` (the gdbus command is in `config.example`).
+  Stop it by hand with `systemctl --user stop phone-scrcpy`.
+- **No transcripts**: `stenographr` must be on `PATH` and `TRANSCRIBE` not `0`. **No call files**: check the log for "NOT a call folder" and set `CALL_DIRS`.
+- **Clips ending `.mp4.unverified`**: `phone-pull --redo-clips`.
+
+## Tests
+
+`bash tests/run-tests.sh`: offline, a few seconds, 139 checks, never touches the phone, `/data/phone` or `/data/footage`.
