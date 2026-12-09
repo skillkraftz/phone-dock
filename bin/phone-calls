@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+# phone-calls: mp3 copies and transcripts of pulled call recordings. Started by phone-pull's "safe to unplug" step
+# as the transient unit phone-calls; can also be run by hand.
+. "$(dirname "$(dirname "$(readlink -f "$0")")")/lib/phone-lib"
+calls_job

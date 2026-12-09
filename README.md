@@ -31,6 +31,7 @@ just the audio-sync summary. There is no other `--help`; a bad option prints the
 | Path | What it is |
 |---|---|
 | `bin/phone-pull` | CLI: pull new files (`--no-clips`, `--redo-clips`, `--trim [days]`). |
+| `bin/phone-calls` | The background job after a pull: call mp3s, transcripts, Talk lines (run as the unit `phone-calls`; can be run by hand). |
 | `bin/phone-session` | Started by the systemd unit on plug-in: starts scrcpy, opens the menu window, ends when the menu quits. |
 | `bin/phone` | The menu. Pulls originals first, then lists every file in `actions/`. |
 | `lib/phone-lib` | Shared functions and defaults (pull, clips, trim, monitor lookup, scrcpy start/stop). Sourced, never run. |
@@ -50,8 +51,11 @@ Logs: `~/.local/state/phone-pull.log`.
 Originals are filed by the phone's file date: `$ROOT/photos/YYYY/MM/` and `$ROOT/videos/YYYY/MM/` (default `ROOT=/data/phone`).
 The menu pulls with `--no-clips` (originals only); clips are made from the clips menu or by plain `phone-pull`.
 
-- `$ROOT/.pulled` is the ledger of `name|size` already copied and md5-verified. A file is recorded only after
-  the copy in its final place has the right md5. If the listing, the copy or the move fails, nothing is recorded,
+- `$ROOT/.pulled` is the ledger of `name|size|md5|mtime` already copied and md5-verified (older lines without the mtime, or
+  with only `name|size`, still work). The size is what was actually copied, not what the listing said. A file is recorded
+  only after the copy in its final place has the right md5. On the next plug-in the phone is asked for an md5 only when a
+  file's size is recorded but its mtime differs (a recycled name or a touched file), in batches so the adb command line
+  stays short; if that md5 call fails a WARNING is logged and the name and size match stands. If the listing, the copy or the move fails, nothing is recorded,
   the temp copy stays in `$ROOT/.tmp`, and the run reports it as failed (it never says "safe to unplug").
 - `$ROOT/.uploaded` is written by dashbeam: `name|md5` of each photo it uploaded from the laptop copy. The
   photo picker may strip location, so when the phone's original of the same name arrives and differs, a copy
@@ -97,14 +101,22 @@ The pull tries `/sdcard/Recordings/Call`,
 `/sdcard/Recordings/Call recordings` and `/sdcard/Call`, whichever exist; set `CALL_DIRS=(...)` in the config to
 change that.
 
-- **mp3 copy.** Each pulled `.m4a` gets a mono 64 kbit/s `.mp3` beside it (the original stays; needs ffmpeg). A failure is
+- **Background.** The mp3s, transcripts and Talk lines run after "safe to unplug" in their own user unit, `phone-calls`
+  (like scrcpy), with the pull lock already released, so the menu never waits for them. Follow it with
+  `journalctl --user -u phone-calls`. It ends with one log line, `calls: N mp3 made, X failed; M transcript(s) made, Y failed`,
+  and if anything failed, one warning line in Talk.
+- **mp3 copy.** Each pulled call (`.m4a`, `.amr`, `.wav`, ... every accepted extension except `.mp3`) gets a mono 64 kbit/s `.mp3` beside it (the original stays; needs ffmpeg). A failure is
   logged as an `ERROR` and retried at the next plug-in.
 - **Transcripts.** After "safe to unplug", every call without a `.txt` is transcribed with `stenographr` (one call
   per month folder, so the model loads once), writing `<name>.txt` beside the audio. Needs `TRANSCRIBE=1` (the
-  default). A failure prints and logs an `ERROR`, never fails the pull, and is retried at the next plug-in.
+  default). A failure prints and logs an `ERROR` and never fails the pull. It is retried at the next plug-in, but only
+  3 times (`CALL_FAIL_MAX`): then the call is reported once as given up and listed in `$CALLS/.failed` (`count<TAB>path`);
+  delete its line to try again. An `.mp3` that phone-dock made (its name is not in `.pulled`) is never treated as a call, even
+  after you delete its `.m4a`.
 - **Talk.** Once a transcript exists, one line is posted through dashbeam:
   `📞 Call recorded: <contact/number> <date time> (<min> min). Audio: <link> Transcript: <link>` (duration rounded up to whole
-  minutes). Each call is announced once (`$CALLS/.talked`). Links come from `dashbeam link`; if dashbeam does not share `$CALLS`, the line carries the plain path.
+  minutes). Each call is announced once (`$CALLS/.talked`), also with `TRANSCRIBE=0` for transcripts that already exist. A transcript
+  older than `TALK_DAYS` (2) is marked as announced without a line, so the first run after an upgrade does not post hundreds. Links come from `dashbeam link`; if dashbeam does not share `$CALLS`, the line carries the plain path.
 - **Never deleted.** Trim only looks at the camera folder, so call recordings stay on the phone.
 
 ## Audio sync
@@ -128,7 +140,10 @@ Menu item 2 (or `actions/20-audio --dry-run` for just the summary) shows a summa
 - same name, different size: reported and left alone
 
 The first run has no manifest, so everything on the phone is imported and nothing can be offered for deletion.
-The manifest is rewritten after each run. If a laptop folder is missing while the manifest knows it, the run refuses.
+The manifest is rewritten after each run. If a laptop folder is missing while the manifest knows it, the run refuses; so it
+does when a laptop folder is empty but the manifest has more than a handful (`SYNC_EMPTY_MAX`, 5) of files for it, as that is
+more likely an unmounted or emptied folder than a deliberate delete-everything. Nothing is changed; restore the folder, or
+delete `$ROOT/.sync-manifest` if you really emptied it.
 
 ## Adding an action
 
@@ -168,7 +183,11 @@ Needs: adb, scrcpy, kitty, ffmpeg, xwininfo, gdbus, python3 (X11 via XWayland).
   Stop it by hand with `systemctl --user stop phone-scrcpy`.
 - **No transcripts**: `stenographr` must be on `PATH` and `TRANSCRIBE` not `0`. **No call files**: check the log for "NOT a call folder" and set `CALL_DIRS`.
 - **Clips ending `.mp4.unverified`**: `phone-pull --redo-clips`.
+- **A clip failed** (the summary says `N failed`, the log has the ffmpeg line): the original is already safe on the laptop, only
+  the edit-ready copy is missing. Run the clips menu again for that date to retry, or `--redo-clips` for `.unverified` ones.
+  A failed clip makes `phone-pull` say "had problems" even though the pull itself worked.
+- **Call mp3s or transcripts missing**: see `journalctl --user -u phone-calls` and the `calls:` lines in the log.
 
 ## Tests
 
-`bash tests/run-tests.sh`: offline, a few seconds, 139 checks, never touches the phone, `/data/phone` or `/data/footage`.
+`bash tests/run-tests.sh`: offline, a few seconds, 163 checks, never touches the phone, `/data/phone` or `/data/footage`.
