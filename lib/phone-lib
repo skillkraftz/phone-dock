@@ -329,8 +329,11 @@ mp3_calls() {
 }
 
 # call_tries FILE -> failed transcript attempts so far, from $CALLS/.failed ("count<TAB>relative path"). At CALL_FAIL_MAX
-# the call is left alone.
-call_tries() { awk -F'\t' -v k="${1#"$CALLS"/}" '$2 == k { c = $1 } END { print c + 0 }' "$CALLS/.failed" 2>/dev/null; }
+# the call is left alone. Always prints a number: mawk exits before END on a missing file, and callers do arithmetic on it.
+call_tries() {
+  [[ -f $CALLS/.failed ]] || { echo 0; return 0; }
+  awk -F'\t' -v k="${1#"$CALLS"/}" '$2 == k { c = $1 } END { print c + 0 }' "$CALLS/.failed" 2>/dev/null || echo 0
+}
 # call_tried FILE: one more failed attempt (rewritten through a temp file)
 call_tried() {
   local k=${1#"$CALLS"/} n; n=$(call_tries "$1")
