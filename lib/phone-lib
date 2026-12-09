@@ -209,8 +209,32 @@ talk_call() {
   if [[ $secs =~ ^[0-9]+(\.[0-9]+)?$ ]]; then min=$(awk -v s="$secs" 'BEGIN { m = int((s + 59) / 60); print (m < 1 ? 1 : m) }'); else min="?"; fi
   # dashbeam only links files in folders it shares; if $CALLS isn't one, fall back to the path
   link=$(dashbeam link "${f%.*}.txt" --name "transcript" 2>/dev/null) || link="${f%.*}.txt"
-  dashbeam say "📞 Call recorded: $who ${stamp:0:16} ($min min). Transcript: $link" >/dev/null 2>&1 </dev/null \
+  local audio=
+  if [[ -e ${f%.*}.mp3 && $f != *.mp3 ]]; then
+    audio=$(dashbeam link "${f%.*}.mp3" --name "audio" 2>/dev/null) || audio="${f%.*}.mp3"
+    audio="Audio: $audio. "
+  fi
+  dashbeam say "📞 Call recorded: $who ${stamp:0:16} ($min min). ${audio}Transcript: $link" >/dev/null 2>&1 </dev/null \
     || log "ERROR: dashbeam say failed for call $b"
+}
+
+# mp3_calls: a mono voice-rate .mp3 beside every pulled .m4a call (the original stays). -n never overwrites;
+# encoding goes to a .part file so a half-written mp3 is never mistaken for done. A failure is an ERROR, retried next
+# plug-in, and never blocks the pull.
+mp3_calls() {
+  local f out made=0 bad=0
+  while IFS= read -r f; do
+    out=${f%.*}.mp3; [[ -e $out ]] && continue
+    if ! command -v ffmpeg >/dev/null; then log "ERROR: ffmpeg is not on PATH: call mp3s will be retried next plug-in"; echo "ERROR: ffmpeg is not on PATH, no call mp3s"; return 0; fi
+    rm -f "$out.part"
+    if ffmpeg -nostdin -v error -n -i "$f" -vn -ac 1 -b:a 64k -f mp3 "$out.part" </dev/null && mv -n "$out.part" "$out"; then
+      made=$((made+1)); log "mp3 ok: ${out##*/}"
+    else
+      rm -f "$out.part"; bad=$((bad+1)); log "ERROR: mp3 conversion failed for call ${f##*/} (retried next plug-in)"; echo "ERROR: mp3 conversion failed for call ${f##*/} (retried next plug-in)"
+    fi
+  done < <(find "$CALLS" -type f -iname '*.m4a' 2>/dev/null | sort)
+  (( made + bad )) && echo "Call mp3s: $made made, $bad failed"
+  return 0
 }
 
 # transcribe_calls: every pulled call without a .txt (so failures are retried next plug-in), one stenographr call
@@ -220,6 +244,7 @@ transcribe_calls() {
   [[ $TRANSCRIBE == 1 ]] || return 0
   local -A todo=(); local f d made=0 bad=0
   while IFS= read -r f; do
+    [[ $f == *.mp3 && -e ${f%.*}.m4a ]] && continue   # our own copy of an .m4a, not a second call
     [[ -e ${f%.*}.txt ]] || todo[${f%/*}]+="$f"$'\n'
   done < <(find "$CALLS" -type f \( -iname '*.m4a' -o -iname '*.mp3' -o -iname '*.amr' -o -iname '*.3ga' -o -iname '*.aac' -o -iname '*.wav' -o -iname '*.ogg' -o -iname '*.opus' -o -iname '*.3gp' \) 2>/dev/null | sort)
   (( ${#todo[@]} )) || return 0
@@ -335,6 +360,7 @@ pull_new() (   # subshell on purpose: the lock on fd 9 is released when this ret
   notify "Phone pull complete" "$msg"
   local bad=""; (( failed )) && bad=", $failed FAILED"
   say "=== PULL FINISHED ($photos photos, $videos videos, $calls_new calls$bad) — safe to unplug ==="
+  mp3_calls                                      # before transcripts so the Talk line can link the audio
   transcribe_calls                               # needs no phone; a failure here never changes the result
   (( failed == 0 ))
 )
