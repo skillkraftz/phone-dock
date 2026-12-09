@@ -230,23 +230,23 @@ reset17() { rm -rf "$CL"; : > "$FAKE_ORDER_LOG"; : > "$FAKE_STENO_LOG"; }
 clipsrun "1"
 check "stenographr called once for the date, before any encoding" '[[ $(steno_calls) == 1 && $(grep -c steno "$FAKE_ORDER_LOG") == 1 && $(sed -n 1p "$FAKE_ORDER_LOG") == steno && $(grep -c ffmpeg "$FAKE_ORDER_LOG") == 3 ]]'
 check "all 3 originals and --out CLIPS/<date> in that call" 'grep -q -- "--out $CL/2026-03-03\$" "$FAKE_STENO_LOG" && [[ $(grep -o "videos/2026/03/[^ ]*mp4" "$FAKE_STENO_LOG" | wc -l) == 3 ]]'
-check "transcripts beside the clips" '[[ -e $CL/2026-03-03/clip.txt && -e $CL/2026-03-03/clip.mp4 ]]'
+check "transcripts beside the clips" '[[ -e $CL/2026-03-03/clip.mp4.txt && -e $CL/2026-03-03/clip.mp4 ]]'
 check "summary line counts" 'grep -q "^Transcripts: 3 made, 0 already done, 0 failed" "$W/out" && grep -q "3 made, 0 already done, 0 failed (in" "$W/out"'
 clipsrun "q"
 check "date list shows transcribed count" 'grep -qE "^ +1\) 2026-03-03  3 video\(s\), 3 clip\(s\) done, 3 transcribed" "$W/out" && grep -qE "^ +2\) 2026-03-02  1 video\(s\), 0 clip\(s\) done, 0 transcribed" "$W/out"'
 : > "$FAKE_STENO_LOG"; clipsrun "1"
 check "rerun: nothing passed to stenographr, all already done" '[[ $(steno_calls) == 0 ]] && grep -q "^Transcripts: 0 made, 3 already done, 0 failed" "$W/out" && ! grep -qi "refus\|already transcribed" "$W/out"'
-reset17; mkdir -p "$CL/2026-03-03"; echo mine > "$CL/2026-03-03/clip.txt"
+reset17; mkdir -p "$CL/2026-03-03"; echo mine > "$CL/2026-03-03/clip.mp4.txt"
 clipsrun "1"
-check "an existing transcript is skipped, only the other 2 are passed" '[[ $(steno_calls) == 1 ]] && ! grep -q "clip.mp4" "$FAKE_STENO_LOG" && [[ $(grep -o "videos/2026/03/[^ ]*mp4" "$FAKE_STENO_LOG" | wc -l) == 2 ]] && [[ $(cat "$CL/2026-03-03/clip.txt") == mine ]] && grep -q "^Transcripts: 2 made, 1 already done, 0 failed" "$W/out"'
+check "an existing transcript is skipped, only the other 2 are passed" '[[ $(steno_calls) == 1 ]] && ! grep -q "clip.mp4" "$FAKE_STENO_LOG" && [[ $(grep -o "videos/2026/03/[^ ]*mp4" "$FAKE_STENO_LOG" | wc -l) == 2 ]] && [[ $(cat "$CL/2026-03-03/clip.mp4.txt") == mine ]] && grep -q "^Transcripts: 2 made, 1 already done, 0 failed" "$W/out"'
 reset17
 FAKE_STENO_FAIL=clip.mp4 clipsrun "1"
-check "transcription failure: clip still made, counted as failed" '[[ -e $CL/2026-03-03/clip.mp4 && ! -e $CL/2026-03-03/clip.txt && $(ffn) == 3 ]] && grep -q "^Transcripts: 2 made, 0 already done, 1 failed" "$W/out" && grep -q "3 made, 0 already done, 0 failed (in" "$W/out"'
+check "transcription failure: clip still made, counted as failed" '[[ -e $CL/2026-03-03/clip.mp4 && ! -e $CL/2026-03-03/clip.mp4.txt && $(ffn) == 3 ]] && grep -q "^Transcripts: 2 made, 0 already done, 1 failed" "$W/out" && grep -q "3 made, 0 already done, 0 failed (in" "$W/out"'
 reset17
 clipsrun "1"; check "control: TRANSCRIBE=1 calls stenographr" '[[ $(steno_calls) == 1 ]]'
 reset17; cp "$W/config" "$W/config.save"; echo "TRANSCRIBE=0" >> "$W/config"
 clipsrun "1"
-check "TRANSCRIBE=0: stenographr never called, silent, clips still made" '[[ $(steno_calls) == 0 && ! -e $CL/2026-03-03/clip.txt && -e $CL/2026-03-03/clip.mp4 ]] && ! grep -qi "stenographr\|^Transcripts" "$W/out"'
+check "TRANSCRIBE=0: stenographr never called, silent, clips still made" '[[ $(steno_calls) == 0 && ! -e $CL/2026-03-03/clip.mp4.txt && -e $CL/2026-03-03/clip.mp4 ]] && ! grep -qi "stenographr\|^Transcripts" "$W/out"'
 mv "$W/config.save" "$W/config"
 reset17
 # PATH holding everything except stenographr (the real one may live in ~/.local/bin)
@@ -375,9 +375,9 @@ pullrun
 J=$CALLD/2026/12/"Call recording Jane Doe_261208_141530.m4a"; N=$CALLD/2026/11/"Call recording +15551234567_261130_093000.m4a"
 check "pulled into YYYY/MM from the name's date, phone name kept, bytes equal" 'cmp -s "$J" "$CR/Call recording Jane Doe_261208_141530.m4a" && cmp -s "$N" "$CR/Call recording +15551234567_261130_093000.m4a"'
 check "recorded in .pulled with md5" 'grep -qE "^Call recording Jane Doe_261208_141530.m4a\|4000\|[0-9a-f]{32}$" "$R/.pulled"'
-check "transcripts beside the audio" '[[ -e ${J%.m4a}.txt && -e ${N%.m4a}.txt ]]'
+check "transcripts beside the audio" '[[ -e ${J}.txt && -e ${N}.txt ]]'
 check "stenographr: one call per month folder" '[[ $(grep -c . "$FAKE_STENO_LOG") == 2 ]] && grep -q -- "--out $CALLD/2026/12\$" "$FAKE_STENO_LOG"'
-check "one Talk line per call with who, date time, minutes, link" '[[ $(grep -c . "$FAKE_DASH_LOG") == 2 ]] && grep -qF "📞 Call recorded: Jane Doe 2026-12-08 14:15 (3 min). Audio: [audio](https://fake.example/file/$CALLD/2026/12/Call recording Jane Doe_261208_141530.mp3). Transcript: [transcript](https://fake.example/file/$CALLD/2026/12/Call recording Jane Doe_261208_141530.txt)" "$FAKE_DASH_LOG" && grep -qF "Call recorded: +15551234567 2026-11-30 09:30 (3 min)" "$FAKE_DASH_LOG"'
+check "one Talk line per call with who, date time, minutes, link" '[[ $(grep -c . "$FAKE_DASH_LOG") == 2 ]] && grep -qF "📞 Call recorded: Jane Doe 2026-12-08 14:15 (3 min). Audio: [audio](https://fake.example/file/$CALLD/2026/12/Call recording Jane Doe_261208_141530.mp3). Transcript: [transcript](https://fake.example/file/$CALLD/2026/12/Call recording Jane Doe_261208_141530.m4a.txt)" "$FAKE_DASH_LOG" && grep -qF "Call recorded: +15551234567 2026-11-30 09:30 (3 min)" "$FAKE_DASH_LOG"'
 check "pull succeeded" '[[ $(cat $W/rc) == 0 ]] && grep -q "2 calls" "$W/out"'
 check "phone copies still there" '[[ -e "$CR/Call recording Jane Doe_261208_141530.m4a" ]]'
 check "mp3 made beside each m4a, m4a kept, one ffmpeg per call" '[[ -e ${J%.m4a}.mp3 && -e ${N%.m4a}.mp3 && -e $J && -e $N && $(ffn) == 2 ]] && ! compgen -G "$CALLD/*/*/*.part" >/dev/null'
@@ -391,19 +391,19 @@ check "second plug-in: nothing pulled, nothing transcribed, no Talk" '! grep -q 
 mk "$CR/Call recording Bob_261209_080000.m4a" 2000
 B=$CALLD/2026/12/"Call recording Bob_261209_080000.m4a"
 FAKE_STENO_FAIL=Bob pullrun
-check "transcript failure: audio pulled, ERROR on screen and in log, no Talk line, pull still ok" '[[ -e $B && ! -e ${B%.m4a}.txt && $(cat $W/rc) == 0 ]] && grep -q "ERROR: transcript failed for call Call recording Bob" "$W/out" && grep -q "ERROR: transcript failed for call Call recording Bob" "$W/phone.log" && [[ ! -s $FAKE_DASH_LOG ]]'
+check "transcript failure: audio pulled, ERROR on screen and in log, no Talk line, pull still ok" '[[ -e $B && ! -e ${B}.txt && $(cat $W/rc) == 0 ]] && grep -q "ERROR: transcript failed for call Call recording Bob" "$W/out" && grep -q "ERROR: transcript failed for call Call recording Bob" "$W/phone.log" && [[ ! -s $FAKE_DASH_LOG ]]'
 : > "$FAKE_STENO_LOG"; : > "$FAKE_ADB_LOG"
 pullrun
-check "retried next plug-in: only the failed one, no re-pull, one Talk line" '[[ -e ${B%.m4a}.txt && $(grep -c . "$FAKE_STENO_LOG") == 1 && $(grep -c Bob "$FAKE_STENO_LOG") == 1 ]] && ! grep -q "^pull" "$FAKE_ADB_LOG" && [[ $(grep -c . "$FAKE_DASH_LOG") == 1 ]] && grep -q "Call recorded: Bob 2026-12-09 08:00" "$FAKE_DASH_LOG"'
+check "retried next plug-in: only the failed one, no re-pull, one Talk line" '[[ -e ${B}.txt && $(grep -c . "$FAKE_STENO_LOG") == 1 && $(grep -c Bob "$FAKE_STENO_LOG") == 1 ]] && ! grep -q "^pull" "$FAKE_ADB_LOG" && [[ $(grep -c . "$FAKE_DASH_LOG") == 1 ]] && grep -q "Call recorded: Bob 2026-12-09 08:00" "$FAKE_DASH_LOG"'
 
 : > "$FAKE_DASH_LOG"; mk "$CR/Call recording Zed_261209_090000.m4a" 1500
 FAKE_DASH_NOLINK=1 pullrun
-check "folder not shared by dashbeam: Talk line falls back to the path" 'grep -q "Call recorded: Zed .*Transcript: $CALLD/2026/12/Call recording Zed_261209_090000.txt" "$FAKE_DASH_LOG"'
+check "folder not shared by dashbeam: Talk line falls back to the path" 'grep -q "Call recorded: Zed .*Transcript: $CALLD/2026/12/Call recording Zed_261209_090000.m4a.txt" "$FAKE_DASH_LOG"'
 
 : > "$FAKE_DASH_LOG"; : > "$FAKE_FF_LOG"; mk "$CR/Call recording Cy_261209_100000.m4a" 1000
 CY=$CALLD/2026/12/"Call recording Cy_261209_100000.m4a"
 FAKE_FF_FAIL=Cy pullrun
-check "mp3 failure: ERROR on screen and in log, no mp3 or .part, m4a kept, pull ok, transcript and Talk line still go out without audio" '[[ -e $CY && ! -e ${CY%.m4a}.mp3 && ! -e ${CY%.m4a}.mp3.part && $(cat $W/rc) == 0 ]] && grep -q "ERROR: mp3 conversion failed for call Call recording Cy" "$W/out" && grep -q "ERROR: mp3 conversion failed for call Call recording Cy" "$W/phone.log" && [[ -e ${CY%.m4a}.txt ]] && grep -q "Call recorded: Cy .*Transcript:" "$FAKE_DASH_LOG" && ! grep -q "Audio:" "$FAKE_DASH_LOG"'
+check "mp3 failure: ERROR on screen and in log, no mp3 or .part, m4a kept, pull ok, transcript and Talk line still go out without audio" '[[ -e $CY && ! -e ${CY%.m4a}.mp3 && ! -e ${CY%.m4a}.mp3.part && $(cat $W/rc) == 0 ]] && grep -q "ERROR: mp3 conversion failed for call Call recording Cy" "$W/out" && grep -q "ERROR: mp3 conversion failed for call Call recording Cy" "$W/phone.log" && [[ -e ${CY}.txt ]] && grep -q "Call recorded: Cy .*Transcript:" "$FAKE_DASH_LOG" && ! grep -q "Audio:" "$FAKE_DASH_LOG"'
 : > "$FAKE_FF_LOG"; : > "$FAKE_ADB_LOG"
 pullrun
 check "mp3 retried next plug-in: only the failed one, no re-pull" '[[ -e ${CY%.m4a}.mp3 && $(ffn) == 1 ]] && grep -q Cy "$FAKE_FF_LOG" && ! grep -q "^pull" "$FAKE_ADB_LOG"'
@@ -412,5 +412,29 @@ check "mp3 retried next plug-in: only the failed one, no re-pull" '[[ -e ${CY%.m
 : > "$FAKE_ADB_LOG"; before=$(find "$CR" -type f | wc -l)
 ( . "$PROJECT/lib/phone-lib"; trim 30 ) <<<"yes" >"$W/out" 2>&1
 check "trim deletes the old camera photo but leaves every call recording" '[[ ! -e $CAMF/IMG_20200101_000000.jpg && $(find "$CR" -type f | wc -l) == $before && $before == 5 ]] && ! grep -q "Recordings" "$FAKE_ADB_LOG"'
+
+echo "T30 call transcripts: stenographr's real name (<name>.m4a.txt), Talk once for a transcript made earlier, pull log says what it saw"
+rm -rf "$CAMF"/* "$R/.pulled" "$R/photos" "$R/videos" "$CALLD" "$CL" "$CR"; mkdir -p "$CR" "$FAKE_PHONE/Recordings/Voice Recorder"
+: > "$FAKE_DASH_LOG"; : > "$FAKE_STENO_LOG"; : > "$FAKE_ADB_LOG"; : > "$FAKE_FF_LOG"
+V1=$CALLD/2026/12/"Call Voice Mail_261209_083529.m4a"
+mk "$CR/Call Voice Mail_261209_083529.m4a" 4100; mk "$CR/.pending-1-Call Voice Mail_261209_083600.m4a" 900
+mk "$CR/Call Voice Mail_261209_083700.m4a" 5; : > "$CR/Call Voice Mail_261209_083700.m4a"; mk "$CR/notes.txt" 10
+mk "$FAKE_PHONE/Recordings/Voice Recorder/memo.m4a" 700
+pullrun
+check "transcript is <name>.m4a.txt, not a failure" '[[ -e $V1.txt && ! -e ${V1%.m4a}.txt ]] && ! grep -q "transcript failed" "$W/out" && grep -q "1 made, 0 failed" "$W/out"'
+check "one Talk line, linking the .m4a.txt" '[[ $(grep -c . "$FAKE_DASH_LOG") == 1 ]] && grep -qF "Transcript: [transcript](https://fake.example/file/$V1.txt)" "$FAKE_DASH_LOG"'
+check "log lists every file seen with the reason for each skip" 'grep -q "call folder /sdcard/Recordings/Call: " "$W/phone.log" && grep -q "Call Voice Mail_261209_083529.m4a (4100 B): new, pulling" "$W/phone.log" && grep -q "\.pending-1-Call Voice Mail_261209_083600.m4a (900 B): skipped, hidden" "$W/phone.log" && grep -q "083700.m4a: skipped, 0 bytes" "$W/phone.log" && grep -q "notes.txt (10 B): skipped, not an audio extension" "$W/phone.log" && grep -q "call folder /sdcard/Recordings/Call recordings: missing" "$W/phone.log"'
+check "other Recordings folders are reported, not pulled" 'grep -q "call folder /sdcard/Recordings/Voice Recorder: 1 file(s), NOT a call folder" "$W/phone.log" && [[ ! -e $CALLD/2026/12/memo.m4a ]] && ! grep -q "memo" "$FAKE_STENO_LOG"'
+: > "$FAKE_DASH_LOG"; : > "$FAKE_STENO_LOG"
+pullrun
+check "next plug-in: no second Talk line, nothing transcribed; already-pulled is logged" '[[ ! -s $FAKE_DASH_LOG && ! -s $FAKE_STENO_LOG ]] && grep -q "Call Voice Mail_261209_083529.m4a (4100 B): skipped, already pulled" "$W/phone.log"'
+# the recording that was still being written is complete on the next plug-in
+mk "$CR/Call Voice Mail_261209_083600.m4a" 9000; rm -f "$CR/.pending-1-Call Voice Mail_261209_083600.m4a"
+pullrun
+check "the second recording is pulled once complete, transcribed, one new Talk line" '[[ -e $CALLD/2026/12/"Call Voice Mail_261209_083600.m4a.txt" && $(grep -c . "$FAKE_DASH_LOG") == 1 ]] && grep -q "083600" "$FAKE_DASH_LOG"'
+# a call transcribed by an earlier run (before this fix) gets its Talk line once
+rm -f "$CALLD/.talked"; : > "$FAKE_DASH_LOG"; : > "$FAKE_STENO_LOG"
+pullrun; pullrun
+check "existing transcripts, no ledger: each call announced exactly once, stenographr not called" '[[ $(grep -c . "$FAKE_DASH_LOG") == 2 && ! -s $FAKE_STENO_LOG ]]'
 
 echo; echo "$pass passed, $fail failed"; (( fail == 0 ))
