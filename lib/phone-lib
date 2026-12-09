@@ -37,10 +37,12 @@ wait_for_phone() {
 }
 
 # Prints "size<TAB>mtime<TAB>name" for each visible file in the camera folder.
-list_phone() {
+# Fails if adb does (pipefail), so a dead connection is never mistaken for an empty folder.
+list_phone() (
+  set -o pipefail
   adb -d shell "find $CAM -maxdepth 1 -type f ! -name '.*' -exec stat -c '%s	%Y	%n' {} +" \
     | tr -d '\r' | sed "s#\t$CAM/#\t#" | sort -t$'\t' -k3
-}
+)
 
 is_pulled() { grep -Fxq -- "$1|$2" "$PULLED"; }   # name|size
 
@@ -112,7 +114,9 @@ pull_new() (   # subshell on purpose: the lock on fd 9 is released when this ret
 
   local photos=0 videos=0 clips=0 failed=0 old=0 replaced=0 cutoff size mtime name
   cutoff=$(( $(date +%s) - KEEP_DAYS*86400 ))
-  local listing; listing=$(list_phone) || { log "ERROR: could not list $CAM"; return 1; }
+  local listing; listing=$(list_phone) || {
+    log "ERROR: could not list $CAM on the phone"; notify "phone-pull failed" "could not read the phone"
+    say "=== Couldn't read the phone, nothing pulled ==="; return 1; }
   log "phone has $(wc -l <<<"$listing") files in camera folder"
 
   local -a todo=()                              # new files only
@@ -127,7 +131,8 @@ pull_new() (   # subshell on purpose: the lock on fd 9 is released when this ret
   for entry in "${todo[@]}"; do
     IFS=$'\t' read -r size mtime name <<<"$entry"; i=$((i+1))
     case ${name,,} in *.mp4|*.mov|*.mkv|*.3gp) kind=videos ;; *) kind=photos ;; esac
-    ym=$(date -d "@$mtime" +%Y/%m); dest=$ROOT/$kind/$ym; mkdir -p "$dest"; tmp=$TMP/$name
+    ym=$(date -d "@$mtime" +%Y/%m); dest=$ROOT/$kind/$ym; tmp=$TMP/$name
+    mkdir -p "$dest" || { log "cannot create $dest: $name not pulled"; failed=$((failed+1)); continue; }
 
     printf '[%d/%d] %s (%s)\n' "$i" "${#todo[@]}" "$name" "$(human "$size")"
     adb -d pull -a "$CAM/$name" "$tmp" >&2 || { log "pull failed: $name"; failed=$((failed+1)); continue; }
@@ -152,8 +157,13 @@ pull_new() (   # subshell on purpose: the lock on fd 9 is released when this ret
       grep -vxF "$name|$have" "$up" > "$up.new"; mv -f "$up.new" "$up"; rm -f "$tmp"
       replaced=$((replaced+1)); log "replaced dashbeam upload with the original: $kind/$ym/$name"
     else
-      [[ -e $dest/$dest_name ]] || mv -n "$tmp" "$dest/$dest_name"
-      [[ -e $tmp ]] && rm -f "$tmp"                # only if an identical copy was already in place
+      [[ -e $dest/$dest_name ]] || mv -n "$tmp" "$dest/$dest_name" 2>/dev/null
+      # record and drop $tmp only once the destination really holds these bytes
+      if [[ -f $dest/$dest_name && $(md5sum < "$dest/$dest_name" | cut -d' ' -f1) == "$got" ]]; then
+        rm -f "$tmp"
+      else
+        log "MOVE FAILED $name -> $dest/$dest_name (not writable?), left in $tmp"; failed=$((failed+1)); continue
+      fi
     fi
     echo "$name|$size" >> "$PULLED"
     log "pulled $kind/$ym/$dest_name ($(human "$size")) md5 ok"
@@ -178,17 +188,29 @@ pull_new() (   # subshell on purpose: the lock on fd 9 is released when this ret
   (( failed == 0 ))
 )
 
+# have_local NAME SIZE: a file with that name and size exists under photos/ or videos/ (any YYYY/MM).
+have_local() {
+  local f
+  while IFS= read -r f; do [[ $(stat -c %s "$f") == "$2" ]] && return 0; done \
+    < <(find "$ROOT/photos" "$ROOT/videos" -type f -name "$1" 2>/dev/null)
+  return 1
+}
+
 trim() {
-  local days=${1:-$KEEP_DAYS} cutoff n=0 total=0 size mtime name ans
+  local days=${1:-$KEEP_DAYS} cutoff n=0 total=0 skipped=0 size mtime name ans listing
   [[ $days =~ ^[0-9]+$ ]] || { echo "days must be a number"; return 1; }
   wait_for_phone || return 1
+  listing=$(list_phone) || { log "ERROR: could not list $CAM on the phone"; echo "Couldn't read the phone, nothing deleted"; return 1; }
   cutoff=$(( $(date +%s) - days*86400 ))
   local -a victims=()
   while IFS=$'\t' read -r size mtime name; do
     (( mtime < cutoff )) && is_pulled "$name" "$size" || continue
+    # the ledger can outlive a deleted or truncated local file: only delete what is verifiably on the laptop
+    if ! have_local "$name" "$size"; then skipped=$((skipped+1)); log "trim: no local copy of $name ($size bytes), keeping it on the phone"; continue; fi
     victims+=("$name"); n=$((n+1)); total=$((total+size))
     printf '%s  %8s  %s\n' "$(date -d "@$mtime" +%F)" "$(human "$size")" "$name"
-  done < <(list_phone)
+  done <<<"$listing"
+  (( skipped )) && echo "$skipped old files skipped: no local copy of that name and size under $ROOT/{photos,videos}"
   echo "$n files older than $days days, already pulled, $(human "$total") total"
   (( n )) || return 0
   read -r -p "Delete these from the phone? Type yes: " ans

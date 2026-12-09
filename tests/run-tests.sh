@@ -285,4 +285,39 @@ mk "$PH/20260410_100000.jpg" 380; orig=$(md5of "$PH/20260410_100000.jpg"); dbpul
 check "no .uploaded at all: both kept as before" '[[ $(md5of "$PH/20260410_100000.jpg") == $orig && $(ls "$PH" | wc -l) == 2 && ! -e $U ]]'
 dbreset
 
+echo "T19 a failed listing is an error, not 'Nothing new'"
+dbreset
+mk "$CAMF/20260410_100000.jpg" 400; settime "2026-04-10 10:00:00" "$CAMF/20260410_100000.jpg"
+( . "$PROJECT/lib/phone-lib"; FAKE_ADB_SHELL_FAIL=1 pull_new --no-clips; echo "rc=$?" ) >"$W/out" 2>&1
+check "listing failure: non-zero exit" 'grep -q "rc=1" "$W/out"'
+check "listing failure: says so, no 'Nothing new' / 'safe to unplug'" 'grep -q "Couldn.t read the phone, nothing pulled" "$W/out" && ! grep -qE "Nothing new|safe to unplug" "$W/out"'
+check "listing failure: ERROR logged, nothing pulled or recorded" 'grep -q "ERROR: could not list" "$W/phone.log" && [[ ! -s $R/.pulled && -z $(find "$R/photos" -type f) ]]'
+
+echo "T20 a failed move is not recorded as pulled and keeps the temp copy"
+dbreset; mkdir -p "$R/.tmp"; chmod 555 "$PH"
+mk "$CAMF/20260410_100000.jpg" 400; settime "2026-04-10 10:00:00" "$CAMF/20260410_100000.jpg"
+( . "$PROJECT/lib/phone-lib"; pull_new --no-clips; echo "rc=$?" ) >"$W/out" 2>&1
+chmod 755 "$PH"
+check "unwritable destination: not in .pulled" '[[ ! -s $R/.pulled ]]'
+check "unwritable destination: temp copy kept, counted failed, shown" '[[ -e $R/.tmp/20260410_100000.jpg ]] && grep -q "rc=1" "$W/out" && grep -q "1 FAILED" "$W/out" && grep -q "MOVE FAILED" "$W/phone.log"'
+dbpull
+check "retry once writable: pulled and recorded" '[[ -e $PH/20260410_100000.jpg ]] && grep -qx "20260410_100000.jpg|400" "$R/.pulled"'
+dbreset
+
+echo "T21 trim deletes only what has a local copy of that name and size"
+dbreset; PHV=$R/videos/2026/04; mkdir -p "$PHV"
+for n in a.jpg b.jpg c.jpg d.mp4; do mk "$CAMF/$n" 300; settime "2020-01-01 10:00:00" "$CAMF/$n"; echo "$n|300" >> "$R/.pulled"; done
+mk "$CAMF/new.jpg" 300; echo "new.jpg|300" >> "$R/.pulled"
+cp "$CAMF/a.jpg" "$PH/a.jpg"; cp "$CAMF/d.mp4" "$PHV/d.mp4"; head -c 100 "$CAMF/b.jpg" > "$PH/b.jpg"   # c.jpg: no local copy; b.jpg: wrong size
+trimrun() { ( . "$PROJECT/lib/phone-lib"; trim 60 ) <<<"$1" >"$W/out" 2>&1; }
+trimrun no
+check "answer no: nothing deleted" '[[ -e $CAMF/a.jpg && -e $CAMF/d.mp4 ]]'
+check "skipped count shown" 'grep -q "2 old files skipped" "$W/out" && grep -q "2 files older than 60 days" "$W/out"'
+trimrun yes
+check "photo and video with a local copy deleted from phone" '[[ ! -e $CAMF/a.jpg && ! -e $CAMF/d.mp4 ]]'
+check "no local copy / wrong size / recent: kept on phone" '[[ -e $CAMF/b.jpg && -e $CAMF/c.jpg && -e $CAMF/new.jpg ]]'
+FAKE_ADB_SHELL_FAIL=1 trimrun yes
+check "trim with failed listing: error, nothing deleted" 'grep -q "Couldn.t read the phone" "$W/out" && [[ -e $CAMF/b.jpg ]]'
+dbreset
+
 echo; echo "$pass passed, $fail failed"; (( fail == 0 ))
