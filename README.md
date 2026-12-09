@@ -62,6 +62,26 @@ are made as usual). It makes one `stenographr clip` call per date, so the model 
 one transcript per source file). A failed transcript never blocks the clip; the end of the run prints
 `Transcripts: X made, Y already done, Z failed`, and each date line shows how many are transcribed.
 
+## Call recordings
+
+Turn on Samsung's call recording (Phone app, One UI 7+) for the calls you want to keep. On every pull
+(plug-in, menu or `phone-pull`) the new recordings are copied the same way as photos (md5-verified, recorded in
+`$ROOT/.pulled`) into `$CALLS/YYYY/MM/` (default `CALLS=/data/phone/calls`), keeping the phone's file name, which
+holds the contact or number and the date-time (`Call recording Jane Doe_261208_141530.m4a`). The month comes from
+that date-time, mtime only if the name has none.
+
+The phone folder is not confirmed on real hardware yet. The pull tries `/sdcard/Recordings/Call`,
+`/sdcard/Recordings/Call recordings` and `/sdcard/Call`, whichever exist; set `CALL_DIRS=(...)` in the config to
+change that.
+
+- **Transcripts.** After "safe to unplug", every call without a `.txt` is transcribed with `stenographr` (one call
+  per month folder, so the model loads once), writing `<name>.txt` beside the audio. Needs `TRANSCRIBE=1` (the
+  default). A failure prints and logs an `ERROR`, never fails the pull, and is retried at the next plug-in.
+- **Talk.** Once a transcript exists, one line is posted through dashbeam:
+  `📞 Call recorded: <contact/number> <date time> (<min> min). Transcript: <link>` (duration rounded up to whole
+  minutes). The link comes from `dashbeam link`; if dashbeam does not share `$CALLS`, the line carries the plain path.
+- **Never deleted.** Trim only looks at the camera folder, so call recordings stay on the phone.
+
 ## Audio sync
 
 The laptop is the source of truth. Exactly two mappings, and nothing else on the phone is listed, pushed, pulled or deleted:

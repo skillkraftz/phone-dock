@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
-# Fake ffprobe: constant 30 fps. FAKE_FF_EAT_STDIN=1 swallows stdin, like a careless tool would.
+# Fake ffprobe: constant 30 fps; a container duration of 125.4 s (3 min rounded up).
+# FAKE_FF_EAT_STDIN=1 swallows stdin, like a careless tool would.
 [[ -n ${FAKE_FF_EAT_STDIN:-} ]] && cat >/dev/null
+[[ "$*" == *format=duration* ]] && { echo 125.4; exit 0; }
 echo 30/1
