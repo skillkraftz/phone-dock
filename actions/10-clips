@@ -19,7 +19,7 @@ list_dates() {
     d=${dates[$i]}; n=0; have=0; bad=0; tr=0
     while IFS=$'\t' read -r st f; do
       n=$((n+1)); out=$(clip_path "$f" "$(stat -c %Y "$f")")
-      clip_fresh "$out" "$f" && have=$((have+1)); [[ -e $out.unverified ]] && bad=$((bad+1)); [[ -e ${out%.mp4}.txt ]] && tr=$((tr+1))
+      clip_fresh "$out" "$f" && have=$((have+1)); [[ -e $out.unverified ]] && bad=$((bad+1)); [[ -e $(transcript_path "$f" "$(stat -c %Y "$f")") ]] && tr=$((tr+1))
     done <<<"${files[$d]}"
     printf '  %2d) %s  %d video(s), %d clip(s) done, %d transcribed' $((i+1)) "$d" "$n" "$have" "$tr"
     (( bad )) && printf ', %d unverified' "$bad"; echo

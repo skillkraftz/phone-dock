@@ -103,8 +103,18 @@ clip_path() {
   printf '%s/%s/%s.mp4\n' "$CLIPS" "${stamp%% *}" "${b%.*}"
 }
 
-# transcript_path SRC MTIME -> the transcript (stenographr .txt) of an original, beside its clip.
-transcript_path() { local p; p=$(clip_path "$1" "$2"); printf '%s.txt\n' "${p%.mp4}"; }
+# steno_txt FILE OUTDIR -> the transcript of FILE that `stenographr clip FILE --out OUTDIR` writes: OUTDIR/<stem><.ext
+# lowercased>.txt (a.m4a -> a.m4a.txt, stenographr's stem_of). The one rule for clips and calls. Stenographr also treats the
+# old plain a.txt as "already transcribed", so that is accepted when it is what exists.
+steno_txt() {
+  local b=${1##*/} stem ext new
+  stem=${b%.*}; ext=${b##*.}; [[ $b == *.* ]] || ext=
+  new=$2/$stem${ext:+.${ext,,}}.txt
+  if [[ ! -e $new && -e $2/$stem.txt ]]; then printf '%s\n' "$2/$stem.txt"; else printf '%s\n' "$new"; fi
+}
+
+# transcript_path SRC MTIME -> the transcript of an original, in its clip's folder.
+transcript_path() { local p; p=$(clip_path "$1" "$2"); steno_txt "$1" "${p%/*}"; }
 
 # Make a constant-frame-rate, edit-ready h264/AAC copy of $1 (mtime $2) at clip_path.
 make_clip() {
@@ -158,26 +168,47 @@ call_who() {
 # call_dest NAME MTIME -> $CALLS/YYYY/MM
 call_dest() { local s; s=$(call_stamp "$1" "$2"); printf '%s/%s\n' "$CALLS" "$(tr - / <<<"${s:0:7}")"; }
 
-# list_calls_phone -> "size<TAB>mtime<TAB>dir<TAB>name" for audio files in every existing call folder.
+# list_calls_phone -> one record per line, fields tab-separated:
+#   "dir<TAB>PATH<TAB>present|missing"          every CALL_DIRS entry
+#   "file<TAB>size<TAB>mtime<TAB>dir<TAB>name"  EVERY regular file in a present one (hidden .pending-* too: pull_calls
+#                                                decides and logs why it skips)
+#   "other<TAB>PATH<TAB>count"                  other /sdcard/Recordings/* folders (reported, never pulled)
 # Fails if adb does or the listing is cut short, so a dead connection is never mistaken for no calls.
 list_calls_phone() {
   local d out
   for d in "${CALL_DIRS[@]}"; do
-    out=$(adb -d shell "if [ -d $(shq "$d") ]; then find $(shq "$d") -maxdepth 1 -type f ! -name '.*' -exec stat -c '%s	%Y	%n' {} +; fi; echo __END__" \
+    out=$(adb -d shell "if [ -d $(shq "$d") ]; then echo __PRESENT__; find $(shq "$d") -maxdepth 1 -type f -exec stat -c '%s	%Y	%n' {} +; fi; echo __END__" \
           | tr -d '\r') || return 1
     [[ $out == *__END__ ]] || return 1
-    awk -F'\t' -v d="$d" '$3 != "__END__" && tolower($3) ~ /\.(m4a|mp3|amr|3ga|aac|wav|ogg|opus|3gp)$/ { n = $3; sub(".*/", "", n); print $1 "\t" $2 "\t" d "\t" n }' <<<"$out"
+    if [[ $out == *__PRESENT__* ]]; then printf 'dir\t%s\tpresent\n' "$d"; else printf 'dir\t%s\tmissing\n' "$d"; fi
+    awk -F'\t' -v d="$d" '$3 != "__END__" && $3 != "__PRESENT__" && NF >= 3 { n = $3; sub(".*/", "", n); print "file\t" $1 "\t" $2 "\t" d "\t" n }' <<<"$out"
   done
+  out=$(adb -d shell 'for d in /sdcard/Recordings/*/; do [ -d "$d" ] && echo "${d%/}	$(ls -A "$d" | wc -l)"; done; echo __END__' | tr -d '\r') || return 1
+  [[ $out == *__END__ ]] || return 1
+  awk -F'\t' 'NF == 2 { print "other\t" $1 "\t" $2 }' <<<"$out"
 }
 
 # pull_calls: copy new call recordings (md5-verified, same .pulled ledger as photos). Runs inside pull_new, so it
 # updates its counters calls_new and calls_failed.
 pull_calls() {
-  local listing size mtime dir name tmp want got dest dest_name
+  local listing kind size mtime dir name tmp want got dest dest_name d known
   listing=$(list_calls_phone) || { log "ERROR: could not list the call recordings folders on the phone"; calls_failed=$((calls_failed+1)); return 0; }
-  while IFS=$'\t' read -r size mtime dir name; do
-    [[ -n $name ]] || continue
-    is_pulled "$name" "$size" && continue
+  # Say what the phone has, so a missing call can be explained from the log alone.
+  while IFS=$'\t' read -r kind size mtime dir name; do
+    case $kind in
+      dir)   log "call folder $size: $mtime" ;;
+      other) known=0; for d in "${CALL_DIRS[@]}"; do [[ $d == "$size" ]] && known=1; done
+             (( known )) || log "call folder $size: $mtime file(s), NOT a call folder (not in CALL_DIRS), not pulled" ;;
+    esac
+  done <<<"$listing"
+  while IFS=$'\t' read -r kind size mtime dir name; do
+    [[ $kind == file && -n $name ]] || continue
+    if   [[ $name == .* ]];                                                          then log "call file $dir/$name ($size B): skipped, hidden (a recording still being written?), retried next plug-in"; continue
+    elif (( size == 0 ));                                                            then log "call file $dir/$name: skipped, 0 bytes (still being written?), retried next plug-in"; continue
+    elif [[ ! ${name,,} =~ \.(m4a|mp3|amr|3ga|aac|wav|ogg|opus|3gp)$ ]];                then log "call file $dir/$name ($size B): skipped, not an audio extension"; continue
+    elif is_pulled "$name" "$size";                                                  then log "call file $dir/$name ($size B): skipped, already pulled"; continue
+    fi
+    log "call file $dir/$name ($size B): new, pulling"
     dest=$(call_dest "$name" "$mtime"); tmp=$TMP/call.$name
     mkdir -p "$dest" || { log "cannot create $dest: call $name not pulled"; calls_failed=$((calls_failed+1)); continue; }
     printf '[call] %s (%s)\n' "$name" "$(human "$size")"
@@ -203,19 +234,20 @@ pull_calls() {
 
 # talk_call FILE: one Talk line for a transcribed call. Duration is rounded up to whole minutes.
 talk_call() {
-  local f=$1 b=${1##*/} stamp who secs min link
+  local f=$1 b=${1##*/} stamp who secs min link txt
+  txt=$(steno_txt "$f" "${f%/*}")
   stamp=$(call_stamp "$b" "$(stat -c %Y "$f")"); who=$(call_who "$b")
   secs=$(ffprobe -v error -show_entries format=duration -of csv=p=0 "$f" 2>/dev/null </dev/null)
   if [[ $secs =~ ^[0-9]+(\.[0-9]+)?$ ]]; then min=$(awk -v s="$secs" 'BEGIN { m = int((s + 59) / 60); print (m < 1 ? 1 : m) }'); else min="?"; fi
   # dashbeam only links files in folders it shares; if $CALLS isn't one, fall back to the path
-  link=$(dashbeam link "${f%.*}.txt" --name "transcript" 2>/dev/null) || link="${f%.*}.txt"
+  link=$(dashbeam link "$txt" --name "transcript" 2>/dev/null) || link=$txt
   local audio=
   if [[ -e ${f%.*}.mp3 && $f != *.mp3 ]]; then
     audio=$(dashbeam link "${f%.*}.mp3" --name "audio" 2>/dev/null) || audio="${f%.*}.mp3"
     audio="Audio: $audio. "
   fi
   dashbeam say "📞 Call recorded: $who ${stamp:0:16} ($min min). ${audio}Transcript: $link" >/dev/null 2>&1 </dev/null \
-    || log "ERROR: dashbeam say failed for call $b"
+    || { log "ERROR: dashbeam say failed for call $b (retried next plug-in)"; return 1; }
 }
 
 # mp3_calls: a mono voice-rate .mp3 beside every pulled .m4a call (the original stays). -n never overwrites;
@@ -237,32 +269,43 @@ mp3_calls() {
   return 0
 }
 
-# transcribe_calls: every pulled call without a .txt (so failures are retried next plug-in), one stenographr call
-# per month folder so the model loads once. A failed transcript is an ERROR on screen and in the log, never a failed pull.
-# Talk lines go out only for transcripts made in this run.
+# transcribe_calls: every pulled call without a transcript (so failures are retried next plug-in), one stenographr call
+# per month folder so the model loads once. The transcript is steno_txt's name; "failed" means it is not there after
+# stenographr ran (its exit status is logged, it can't say which of several files failed). A failure is an ERROR on screen
+# and in the log, never a failed pull. A call with a transcript gets one Talk line, recorded in $CALLS/.talked so it is
+# said once, also for transcripts made by an earlier run, and retried if Talk was down.
 transcribe_calls() {
   [[ $TRANSCRIBE == 1 ]] || return 0
-  local -A todo=(); local f d made=0 bad=0
+  local -A todo=(); local -a say_for=(); local f d made=0 bad=0 rc k
   while IFS= read -r f; do
     [[ $f == *.mp3 && -e ${f%.*}.m4a ]] && continue   # our own copy of an .m4a, not a second call
-    [[ -e ${f%.*}.txt ]] || todo[${f%/*}]+="$f"$'\n'
+    if [[ -e $(steno_txt "$f" "${f%/*}") ]]; then call_talked "$f" || say_for+=("$f")
+    else todo[${f%/*}]+="$f"$'\n'; fi
   done < <(find "$CALLS" -type f \( -iname '*.m4a' -o -iname '*.mp3' -o -iname '*.amr' -o -iname '*.3ga' -o -iname '*.aac' -o -iname '*.wav' -o -iname '*.ogg' -o -iname '*.opus' -o -iname '*.3gp' \) 2>/dev/null | sort)
-  (( ${#todo[@]} )) || return 0
-  command -v stenographr >/dev/null || { log "ERROR: stenographr is not on PATH: call transcripts will be retried next plug-in"; echo "ERROR: stenographr is not on PATH, no call transcripts"; return 0; }
   local -a files
-  for d in "${!todo[@]}"; do
-    mapfile -t files < <(grep . <<<"${todo[$d]}")
-    echo "== transcribing ${#files[@]} call(s) in ${d#"$CALLS"/}"
-    stenographr clip "${files[@]}" --out "$d" </dev/null || true
-    for f in "${files[@]}"; do
-      if [[ -e ${f%.*}.txt ]]; then made=$((made+1)); log "transcript ok: ${f##*/}"; talk_call "$f"
-      else bad=$((bad+1)); log "ERROR: transcript failed for call ${f##*/} (retried next plug-in)"; echo "ERROR: transcript failed for call ${f##*/} (retried next plug-in)"; fi
-    done
-  done
-  echo "Call transcripts: $made made, $bad failed"
+  if (( ${#todo[@]} )); then
+    if ! command -v stenographr >/dev/null; then
+      log "ERROR: stenographr is not on PATH: call transcripts will be retried next plug-in"; echo "ERROR: stenographr is not on PATH, no call transcripts"
+    else
+      for d in "${!todo[@]}"; do
+        mapfile -t files < <(grep . <<<"${todo[$d]}")
+        echo "== transcribing ${#files[@]} call(s) in ${d#"$CALLS"/}"
+        rc=0; stenographr clip "${files[@]}" --out "$d" </dev/null || rc=$?
+        for f in "${files[@]}"; do
+          if [[ -e $(steno_txt "$f" "$d") ]]; then made=$((made+1)); log "transcript ok: ${f##*/}"; say_for+=("$f")
+          else bad=$((bad+1)); log "ERROR: transcript failed for call ${f##*/} (stenographr exit $rc, no $(steno_txt "$f" "$d" | sed 's#.*/##'); retried next plug-in)"; echo "ERROR: transcript failed for call ${f##*/} (retried next plug-in)"; fi
+        done
+      done
+      (( made + bad )) && echo "Call transcripts: $made made, $bad failed"
+    fi
+  fi
+  for f in "${say_for[@]}"; do talk_call "$f" && printf '%s\n' "${f#"$CALLS"/}" >> "$CALLS/.talked"; done
+  return 0
 }
 
-# pull_new [--no-clips]: copy new photos/videos, verify md5, record in .pulled. Shows per-file progress.
+# call_talked FILE: has its Talk line gone out?
+call_talked() { grep -qxF -- "${1#"$CALLS"/}" "$CALLS/.talked" 2>/dev/null; }
+
 pull_new() (   # subshell on purpose: the lock on fd 9 is released when this returns, not held by the caller's shell
   local clips_on=1; [[ ${1:-} == --no-clips ]] && clips_on=0
   exec 9>"$(dirname "$LOG")/phone-pull.lock"
