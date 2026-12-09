@@ -516,6 +516,13 @@ check "reported once as given up, in .failed" '[[ $(grep -c "giving up on call C
 pullrun
 check "it stays out of later runs even when stenographr would work" '[[ $(grep -c Tri "$FAKE_STENO_LOG") == 3 ]]'
 
+echo "T33b call_tries with no .failed file prints 0 (mawk prints nothing and exits 2 on a missing file)"
+mkdir -p "$W/mawkish" "$W/ct"
+printf '#!/bin/bash\nfor a; do last=$a; done\n[[ -e $last ]] || { echo "awk: cannot open $last" >&2; exit 2; }\nexec /usr/bin/gawk "$@"\n' > "$W/mawkish/awk"; chmod +x "$W/mawkish/awk"
+check "no .failed: prints 0 and the comparison has no arithmetic error" 'out=$( PATH="$W/mawkish:$PATH"; . "$PROJECT/lib/phone-lib"; CALLS=$W/ct; v=$(call_tries "$CALLS/x.m4a"); echo "v=[$v]"; (( $(call_tries "$CALLS/x.m4a") >= CALL_FAIL_MAX )) || echo queued ) 2>&1; [[ $out == "v=[0]"$'"'\n'"'queued ]]'
+check "no line for the file: prints 0" '[[ $( . "$PROJECT/lib/phone-lib"; CALLS=$W/ct; printf "2\tother.m4a\n" > "$CALLS/.failed"; call_tries "$CALLS/x.m4a" ) == 0 ]]'
+rm -f "$W/ct/.failed"
+
 echo "T34 audio sync refuses an empty laptop listing when the manifest knows many files for it"
 mkdir -p "$W/mhold"; mv "$MUS" "$W/mhold/music"; mkdir -p "$MUS"; cp "$MAN" "$W/man.t34"
 for i in 1 2 3 4 5 6 7 8; do printf 'music/gone %d.mp3\t100\n' "$i" >> "$MAN"; done
