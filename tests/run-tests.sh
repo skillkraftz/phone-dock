@@ -532,4 +532,45 @@ cp "$W/man.t34" "$MAN"; runm ""
 check "a handful in the manifest is not refused (small folder)" '! grep -qi "refusing" "$W/out"'
 rm -rf "$MUS"; mv "$W/mhold/music" "$MUS"; cp "$W/man.t34" "$MAN"
 
+echo "T35 phone-dock status: last pull, today's counts, last failure, calls job, connection; read-only, never touches the phone"
+S=$W/st; mkdir -p "$S/root/calls"; TODAY=$(date +%F); YEST=$(date -d yesterday +%F)
+printf 'ROOT=%s/root\nCALLS=%s/root/calls\nLOG=%s/phone-pull.log\n' "$S" "$S" "$S" > "$S/config"
+cat > "$S/phone-pull.log" <<LOGEOF
+$YEST 09:00:00 pulled photos/2026/12/old.jpg (1.0KiB) md5 ok
+$YEST 09:00:05 done: 1 photos, 0 videos pulled; 0 phone files older than 60 days already backed up (--trim)
+$TODAY 08:00:00 ERROR: phone not found in adb within 30s (plugged in? USB debugging authorised?)
+$TODAY 10:00:00 pulled photos/2026/12/a.jpg (1.0KiB) md5 ok
+$TODAY 10:00:01 pulled photos/2026/12/b.jpg (1.0KiB) md5 ok
+$TODAY 10:00:02 pulled videos/2026/12/c.mp4 (1.0MiB) md5 ok
+$TODAY 10:00:03 pulled call 2026/12/call1.m4a (1.0KiB) md5 ok
+$TODAY 10:00:09 done: 2 photos, 1 videos pulled, 1 call recordings; 0 phone files older than 60 days already backed up (--trim)
+$TODAY 10:01:00 calls: 1 mp3 made, 0 failed; 0 transcript(s) made, 0 failed
+LOGEOF
+printf '3\t2026/12/call9.m4a\n' > "$S/root/calls/.failed"
+sd() { PHONE_CONFIG=$S/config bash "$PROJECT/bin/phone-dock" status "$@"; }
+: > "$FAKE_ADB_LOG"; cp "$S/phone-pull.log" "$S/log.before"
+sd --json > "$W/status.json"
+check "--json is valid JSON" 'jq -e . "$W/status.json" >/dev/null'
+check "last pull time and result" '[[ $(jq -r .last_pull.time "$W/status.json") == "$TODAY 10:00:09" && $(jq -r .last_pull.ok "$W/status.json") == true ]]'
+check "photos and calls pulled today (yesterday and videos not counted)" '[[ $(jq .today.photos "$W/status.json") == 2 && $(jq .today.calls "$W/status.json") == 1 ]]'
+check "last failure: time and one line" '[[ $(jq -r .last_failure.time "$W/status.json") == "$TODAY 08:00:00" && $(jq -r .last_failure.line "$W/status.json") == "ERROR: phone not found"* ]]'
+check "calls job: not running, last summary, one call given up" '[[ $(jq .calls.running "$W/status.json") == false && $(jq -r .calls.last "$W/status.json") == *"calls: 1 mp3 made"* && $(jq .calls.gave_up "$W/status.json") == 1 ]]'
+check "connected now (adb devices)" '[[ $(jq .connected "$W/status.json") == true ]]'
+check "never touches the phone: only adb devices" '[[ -s $FAKE_ADB_LOG ]] && ! grep -qvx "devices" "$FAKE_ADB_LOG"'
+check "read-only: log untouched, no lock or ledger created" 'cmp -s "$S/phone-pull.log" "$S/log.before" && [[ ! -e $S/phone-pull.lock && ! -e $S/root/.pulled && ! -e $S/root/photos ]]'
+check "text mode prints the same facts" 'out=$(sd); grep -q "connected" <<<"$out" && grep -q "phone not found" <<<"$out" && grep -q "2 photos" <<<"$out"'
+FAKE_ADB_NODEV=1 FAKE_CALLS_ACTIVE=1 sd --json > "$W/status2.json"
+check "no phone: connected false; running calls job: true" '[[ $(jq .connected "$W/status2.json") == false && $(jq .calls.running "$W/status2.json") == true ]]'
+printf '%s 11:00:00 ERROR: could not list /sdcard/DCIM/Camera on the phone\n' "$TODAY" >> "$S/phone-pull.log"
+printf '%s 11:00:01 done: 1 photos, 0 videos pulled, 2 FAILED (see log)\n' "$TODAY" >> "$S/phone-pull.log"
+sd --json > "$W/status3.json"
+check "a pull with failures is ok=false and the newest failure wins" '[[ $(jq .last_pull.ok "$W/status3.json") == false && $(jq -r .last_failure.line "$W/status3.json") == *"could not list"* ]]'
+rm -f "$S/phone-pull.log" "$S/root/calls/.failed"
+sd --json > "$W/status4.json"; rc4=$?
+check "no log at all: valid JSON with nulls, exit 0" '[[ $rc4 == 0 && $(jq .last_pull "$W/status4.json") == null && $(jq .last_failure "$W/status4.json") == null && $(jq .today.photos "$W/status4.json") == 0 ]]'
+sd --bogus >/dev/null 2>&1; rc5=$?
+check "bad option: usage, exit 2" '[[ $rc5 == 2 ]]'
+t0=$(date +%s%N); sd --json >/dev/null; t1=$(date +%s%N)
+check "fast (< 1 s)" '(( t1 - t0 < 1000000000 ))'
+
 echo; echo "$pass passed, $fail failed"; (( fail == 0 ))

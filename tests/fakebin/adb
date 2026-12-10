@@ -5,6 +5,7 @@ P=$FAKE_PHONE
 printf '%s\n' "$*" >> "$FAKE_ADB_LOG"
 case $1 in
   wait-for-device) exit 0 ;;
+  devices) echo 'List of devices attached'; [[ -n $FAKE_ADB_NODEV ]] || printf 'FAKE0001\tdevice\n' ;;
   pull) shift; [[ $1 == -a ]] && shift
     [[ -n $FAKE_ADB_GROW && $1 == *"$FAKE_ADB_GROW" ]] && echo grown >> "${1/#\/sdcard/$P}"   # the file grew after it was listed
      cp -p "${1/#\/sdcard/$P}" "$2"; echo "$1: 1 file pulled" >&2 ;;
