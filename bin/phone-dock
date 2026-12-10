@@ -1,0 +1,60 @@
+#!/usr/bin/env bash
+# phone-dock status [--json]: health in one glance (dashbeam, hyperbeam). Read-only and fast: reads the pull log and the
+# call job state, asks the adb server (never the phone) who is connected. Deliberately does NOT source lib/phone-lib:
+# that creates folders and the ledger, and a status call must not write anything.
+case ${1:-} in status) ;; *) echo "usage: phone-dock status [--json]" >&2; exit 2 ;; esac
+case ${2:-} in ""|--json) json=${2:-} ;; *) echo "usage: phone-dock status [--json]" >&2; exit 2 ;; esac
+
+LOG=$HOME/.local/state/phone-pull.log ROOT=/data/phone
+CONFIG=${PHONE_CONFIG:-$HOME/.config/phone/config}
+[[ -f $CONFIG ]] && . "$CONFIG"
+CALLS=${CALLS:-$ROOT/calls}
+
+last() { [[ -f $LOG ]] && tac "$LOG" | grep -m1 -E -- "$1"; }   # newest log line matching $1 (empty if none)
+stamp() { echo "${1:0:19}"; }                                    # "YYYY-MM-DD HH:MM:SS"
+
+today=$(date +%F)
+done_line=$(last '^[0-9-]{10} [0-9:]{8} done: ')
+pull_time= pull_ok= pull_msg=
+if [[ -n $done_line ]]; then
+  pull_time=$(stamp "$done_line"); pull_msg=${done_line:26}
+  [[ $pull_msg == *FAILED* ]] && pull_ok=false || pull_ok=true
+fi
+# the "done:" summary is not a failure of its own; the lines that say what went wrong are
+fail_line=$(last '^[0-9-]{10} [0-9:]{8} (ERROR|CHECKSUM MISMATCH|MOVE FAILED|pull failed|cannot create|replace failed)')
+fail_time= fail_msg=
+[[ -n $fail_line ]] && { fail_time=$(stamp "$fail_line"); fail_msg=${fail_line:20}; }
+
+photos=0 calls=0
+if [[ -f $LOG ]]; then
+  photos=$(grep -c -E -- "^$today [0-9:]{8} pulled photos/" "$LOG")
+  calls=$(grep -c -E -- "^$today [0-9:]{8} pulled call " "$LOG")
+fi
+calls_line=$(last '^[0-9-]{10} [0-9:]{8} calls: [0-9]+ mp3 made')
+calls_time= calls_msg=
+[[ -n $calls_line ]] && { calls_time=$(stamp "$calls_line"); calls_msg=${calls_line:20}; }
+gave_up=0
+[[ -f $CALLS/.failed ]] && gave_up=$(awk -F'\t' -v m="${CALL_FAIL_MAX:-3}" '$1 >= m' "$CALLS/.failed" | wc -l)
+running=false; systemctl --user is-active --quiet phone-calls 2>/dev/null && running=true
+connected=false
+timeout 1 adb devices 2>/dev/null | grep -q -P '\tdevice$' && connected=true
+
+if [[ -z $json ]]; then
+  echo "phone:       $([[ $connected == true ]] && echo connected || echo 'not connected')"
+  if [[ -n $pull_time ]]; then echo "last pull:   $pull_time, $([[ $pull_ok == true ]] && echo ok || echo FAILED): $pull_msg"
+  else echo "last pull:   never"; fi
+  echo "today:       $photos photos, $calls calls pulled"
+  if [[ -n $fail_time ]]; then echo "last error:  $fail_time $fail_msg"; else echo "last error:  none"; fi
+  echo "calls job:   $([[ $running == true ]] && echo running || echo idle)${calls_time:+, last $calls_time $calls_msg}; $gave_up given up"
+  exit 0
+fi
+
+command -v jq >/dev/null || { echo "phone-dock: --json needs jq" >&2; exit 1; }
+jq -n --arg pt "$pull_time" --arg pok "$pull_ok" --arg pm "$pull_msg" --argjson ph "$photos" --argjson pc "$calls" \
+  --arg ft "$fail_time" --arg fm "$fail_msg" --arg ct "$calls_time" --arg cm "$calls_msg" \
+  --argjson run "$running" --argjson gu "$gave_up" --argjson con "$connected" '
+  { connected: $con,
+    last_pull: (if $pt == "" then null else {time: $pt, ok: ($pok == "true"), summary: $pm} end),
+    today: {photos: $ph, calls: $pc},
+    last_failure: (if $ft == "" then null else {time: $ft, line: $fm} end),
+    calls: {running: $run, last_time: (if $ct == "" then null else $ct end), last: (if $cm == "" then null else $cm end), gave_up: $gu} }'

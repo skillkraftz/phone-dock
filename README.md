@@ -31,6 +31,7 @@ just the audio-sync summary. There is no other `--help`; a bad option prints the
 | Path | What it is |
 |---|---|
 | `bin/phone-pull` | CLI: pull new files (`--no-clips`, `--redo-clips`, `--trim [days]`). |
+| `bin/phone-dock` | `phone-dock status [--json]`: last pull and result, photos/calls pulled today, last failure, call job state, phone connected. Read-only, never touches the phone. |
 | `bin/phone-calls` | The background job after a pull: call mp3s, transcripts, Talk lines (run as the unit `phone-calls`; can be run by hand). |
 | `bin/phone-session` | Started by the systemd unit on plug-in: starts scrcpy, opens the menu window, ends when the menu quits. |
 | `bin/phone` | The menu. Pulls originals first, then lists every file in `actions/`. |
